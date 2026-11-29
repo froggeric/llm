@@ -54,7 +54,7 @@ stereo out: 0.0 dB, Mastering Assistant
 not handled: 2 tracks (Bass MIDI, Keys)
 tempo: 120.0 bpm at bar 1, 40 tempo events; 4/4; key F minor
 markers: 5
-note pad: 20 lines, first "oktodrop mixing recipe"
+note pad: 20 lines, first 'oktodrop mixing recipe'
 warnings: 1 audio file missing (Old.wav); 5 third-party plug-in slots, listed by code (--check-plugins names the ones this Mac does not list)
 RESULT Song: 8 audio tracks, 2 tracks not handled, 2 warnings
 ```
@@ -79,7 +79,7 @@ chords: 95 on the chord track, key F Minor
 tempo: 120.0 bpm at bar 1
 locators: cycle on
 mastering assistant: on
-note pad: 20 lines, first "oktodrop mixing recipe"
+note pad: 20 lines, first 'oktodrop mixing recipe'
 volumes as Logic shows them: Full track -12.0 dB, Arpeggiator -12.0 dB, …
 closed without saving; the bundle is unchanged
 RESULT Song: read in Logic; nothing is open

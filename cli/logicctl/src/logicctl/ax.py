@@ -3,9 +3,15 @@
 
 Logic's own scripting (AppleScript) only opens, saves and closes projects. Its interface,
 however, is exposed to the macOS accessibility API: regions, menu items, dialogs and plug-in
-windows can be found, read and pressed. This is a small client for that API, with helpers for
-the parts of Logic the finishing pass needs (logicfinish.py). Nothing here moves the mouse or
-types: every action names an element and asks Logic to press it.
+windows can be found, read and pressed. This is a small client for that API. Nothing here moves
+the mouse or types: every action names an element and asks Logic to press it.
+
+Where the code comes from: the core and the helpers were taken from the user's `logicax.py`
+(the `tools/` folder of the oktodrop-glm project), the accessibility client of its finishing
+pass, `logicfinish.py`. Step 1 of logicctl uses part of it. The rest is kept as it was for
+step 4 (finish a song), unused until then: `Logic.window`, `Logic.project_window`,
+`Logic.other_windows`, `Logic.open_document`, `lane`, `regions`, `select_region`, `region_menu`
+and `menu_entry`.
 
 The app that runs it (Terminal, or the app Claude Code runs in) must be allowed under
 System Settings > Privacy & Security > Accessibility.

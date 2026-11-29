@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, project as project_module, session, views
+from . import __version__, session, views
 from .notepad import NotePad
 from .project import CannotSay, Project, bar_text, missing_plugins, pan_text, read_project
 

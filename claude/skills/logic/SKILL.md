@@ -44,7 +44,7 @@ moves, the Mastering Assistant, finishing a song and bouncing. If `logicctl` is 
 - `show`: a fader of `-12.0 dB`, `pan C` (centre), `muted`; `1 region, bar 1.27, 198.0 s` (where
   the region starts and how long it is); a plug-in named by code (`WsFy/Tk25`) is a third-party one;
   `not handled` counts the tracks that are not audio tracks; `warnings` names missing audio files.
-- `look`: `note pad: 20 lines, first "…"`; `closed without saving; the bundle is unchanged` means
+- `look`: `note pad: 20 lines, first '…'`; `closed without saving; the bundle is unchanged` means
   nothing was written; `left open: it was open before` means the project stays open because the
   user had it open.
 - A reading that says `not read (…)` failed and the others still printed: exit 1. When the
