@@ -242,6 +242,8 @@ def find(el, role=None, prefix="", where=None):
 def find_all(el, role=None, prefix="", where=None, acc=None):
     if acc is None:
         acc = []
+    if el is None:                # as find: no element is nothing found, not an error
+        return acc
     el_role = el.get("AXRole")
     described = el.get("AXDescription") or ""
     if (role is None or el_role == role) and described.startswith(prefix) \
@@ -549,12 +551,14 @@ def menu_entry(menu, title):
 
 
 def chords(window):
-    """What the Chord track shows: one text per chord group, as Logic describes it."""
+    """What the Chord track shows: one text per chord group, as Logic describes it. None when no
+    Chord track is shown (it is hidden, or the window shows another view): Logic said nothing
+    then, and an empty list would read as "no chords"."""
     if window is None:
-        return []
+        return None
     track_lane = find(window, role="AXLayoutArea", prefix="chord track")
     if track_lane is None:
-        return []
+        return None
     return [c.description.strip() for c in children(track_lane) if c.role == "AXLayoutItem"]
 
 

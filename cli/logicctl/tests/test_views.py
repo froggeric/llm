@@ -550,3 +550,60 @@ def test_the_tracks_area_that_gets_the_focus_is_the_project_s_own(monkeypatch):
         ("AXFocused", True), None, [("AXFrontmost", True)])
     logic.focus_tracks(El("AXWindow", "", "Stereo Out"))     # no Tracks area there: nothing is touched
     assert (mine.focused, theirs.focused) == (("AXFocused", True), None)
+
+
+# ---- a reading that found nothing says so: only what Logic said ----
+
+CHORD_TRACK_NOT_SHOWN = "the Chord track is not shown"
+CYCLE_NOT_SHOWN = "the cycle area is not shown"
+TEMPO_NOT_SHOWN = "the tempo is not shown"
+READABLE = (El("AXLayoutArea", "chord track"),             # a Chord track, shown and empty
+            El("AXSlider", "Tempo", value=120.0), El("AXLayoutItem", "cycle region"))
+
+
+def project_shows(*what):
+    """Logic whose project window shows `what`."""
+    return WithMainWindow(El("AXWindow", "", "Song - Tracks", None, *what))
+
+
+NOT_THERE = WithMainWindow()                               # the project has no window at all
+
+
+def test_none_chords_is_said_only_of_a_chord_track_that_is_shown_and_empty():
+    """A Chord track that is shown and empty reads as no chords. No Chord track at all (hidden
+    among the global tracks, or another view in the window) is no reading: Logic said nothing,
+    and an agent would read "chords: none" as "this song has no chords"."""
+    assert views.chords_and_key(project_shows(*READABLE), "Song") == ([], None)
+    for logic in (project_shows(El("AXLayoutArea", "Track 1 Bass")), NOT_THERE):
+        with pytest.raises(ax.LogicError, match=CHORD_TRACK_NOT_SHOWN):
+            views.chords_and_key(logic, "Song")
+
+
+def test_cycle_off_is_said_only_of_a_cycle_area_that_is_shown():
+    assert views.locators(project_shows(*READABLE), "Song") == "cycle off"
+    for logic in (project_shows(El("AXLayoutArea", "chord track")), NOT_THERE):
+        with pytest.raises(ax.LogicError, match=CYCLE_NOT_SHOWN):
+            views.locators(logic, "Song")
+
+
+def test_a_tempo_that_is_not_shown_is_not_read_and_not_question_marks():
+    assert views.tempo(project_shows(*READABLE), "Song") == 120.0
+    for logic in (project_shows(El("AXSlider", "Division", value=16.0)), NOT_THERE):
+        with pytest.raises(ax.LogicError, match=TEMPO_NOT_SHOWN):
+            views.tempo(logic, "Song")
+
+
+def test_what_the_chord_track_shows_is_none_without_a_chord_track_and_a_list_when_it_is_empty():
+    assert ax.chords(None) is None
+    assert ax.chords(project_shows(El("AXLayoutArea", "Track 1 Bass")).windows()[0]) is None
+    assert ax.chords(project_shows(*READABLE).windows()[0]) == []
+
+
+def test_look_names_what_a_reading_could_not_find_and_does_not_count_it_as_made(monkeypatch):
+    """Each is "not read (…)", none is among the readings made, and the others are still taken."""
+    monkeypatch.setattr(views, "READINGS", [row for row in views.READINGS if row[0] in ("chords and key", "tempo", "locators")])
+    looked, missing, stopped = views.look(NOT_THERE, "Song", [])
+    assert (looked.made, stopped) == ([], None)
+    assert missing == ["the chords and key not read (LogicError: %s)" % CHORD_TRACK_NOT_SHOWN,
+                       "the tempo not read (LogicError: %s)" % TEMPO_NOT_SHOWN,
+                       "the locators not read (LogicError: %s)" % CYCLE_NOT_SHOWN]

@@ -17,3 +17,11 @@ def test_errors_are_exceptions_and_a_missing_process_is_none():
     assert issubclass(ax.LogicError, Exception)
     assert issubclass(ax.AXError, Exception)
     assert ax.pid_of("no-such-process-at-all") is None
+
+
+def test_find_and_find_all_take_no_element_as_find_does():
+    """A reading whose window is not there ends as a reason ("not read (…)"), not as
+    "AttributeError: 'NoneType' object has no attribute 'get'"."""
+    assert ax.find(None, role="AXSlider") is None
+    assert ax.find_all(None, role="AXSlider") == []
+    assert ax.tempo(None) is None and ax.key_signature(None) is None and ax.cycle(None) is None

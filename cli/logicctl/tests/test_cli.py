@@ -335,6 +335,34 @@ def test_look_says_what_it_could_not_read_and_exits_one(real_project, monkeypatc
     assert lines[-1] == "RESULT %s: read in Logic; nothing is open; not read: tempo, Mastering Assistant" % real_project.stem
 
 
+def test_look_on_a_logic_that_shows_nothing_says_so_of_every_reading(monkeypatch, capsys, tmp_path):
+    """Review probe 3, through the command, with the readings and the window check as they are: a
+    Logic with no window. Readings answered ("chords: none", "locators: cycle off") and counted as
+    made. Each now says that it is not read and why, and the RESULT line says that nothing was
+    read (exit 2)."""
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    stand_in_for_logic(monkeypatch, was_open=False)         # opened, closed and asked: stand-ins
+    monkeypatch.setattr(views, "look", REAL_LOOK)
+    monkeypatch.setattr(views, "stopped_by", REAL_STOPPED_BY)
+    pressed = []
+    monkeypatch.setattr(session, "connect", lambda: SimpleNamespace(
+        windows=lambda: [], click_menu=lambda path, window: pressed.append(path)))
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 2
+    assert pressed == []                                   # the three that press a menu pressed none
+    no_window = "not read (LogicError: the project's window is not in Logic's list: nothing was pressed)"
+    assert capsys.readouterr().out.splitlines() == [
+        HEAD,
+        "chords: not read (LogicError: the Chord track is not shown)",
+        "tempo: not read (LogicError: the tempo is not shown)",
+        "locators: not read (LogicError: the cycle area is not shown)",
+        "mastering assistant: " + no_window, "note pad: " + no_window,
+        "volumes as Logic shows them: " + no_window,
+        "closed without saving; the bundle is unchanged",
+        "RESULT Song: nothing was read; nothing is open; not read: chords and key, tempo, locators, "
+        "Mastering Assistant, note pad, volumes"]
+
+
 def test_look_in_json(monkeypatch, capsys, tmp_path):
     stand_in_for_logic(monkeypatch, was_open=False)
     (tmp_path / "Song.logicx").mkdir()

@@ -38,18 +38,28 @@ def chord_count(names: list[str]) -> int:
 
 
 def chords_and_key(logic, name: str) -> tuple[list[str], str | None]:
+    """What the Chord track shows, and the key. A Chord track that is shown and empty is no
+    chords; no Chord track at all is no reading (only what Logic said)."""
     window = project_window(logic, name)
-    return ax.chords(window), ax.key_signature(window)
+    chords = ax.chords(window)
+    if chords is None:
+        raise ax.LogicError("the Chord track is not shown")
+    return chords, ax.key_signature(window)
 
 
 def tempo(logic, name: str):
     """The project tempo Logic shows in its display."""
-    return ax.tempo(project_window(logic, name))
+    shown = ax.tempo(project_window(logic, name))
+    if shown is None:
+        raise ax.LogicError("the tempo is not shown")
+    return shown
 
 
 def locators(logic, name: str) -> str:
     cycle = ax.cycle(project_window(logic, name))
-    return "cycle on" if cycle and cycle[0] else "cycle off"
+    if cycle is None:
+        raise ax.LogicError("the cycle area is not shown")
+    return "cycle on" if cycle[0] else "cycle off"
 
 
 def assistant_button(window):
