@@ -1,7 +1,7 @@
 """The views' pure parts, on stand-ins for Logic's interface (no Logic needed)."""
 import unicodedata
 
-from logicctl import views
+from logicctl import ax, session, views
 
 
 class El:
@@ -34,6 +34,9 @@ class FakeLogic:
 
     def windows(self):
         return list(self._windows)
+
+    def texts(self, window):
+        return [kid._value for kid in window._kids if kid.role == "AXStaticText" and kid._value]
 
 
 def test_chord_count():
@@ -90,3 +93,109 @@ def test_the_assistant_window_is_never_the_project_s_own_window_whatever_its_for
     own = with_checks(unicodedata.normalize("NFD", name + " - Tracks"))
     assistant = with_checks("Mastering Assistant")
     assert views.assistant_window(FakeLogic(own, assistant), name) is assistant
+
+
+# ---- the reading as a whole: when it stops (S3) ----
+
+BOUNCING = El("AXWindow", "", "Bounce “Song”", None, El("AXStaticText", "", "", "Bouncing"))
+AT_WINDOW = "a window the tool did not open is on screen (Bounce “Song”: Bouncing)"
+
+
+class Frames(FakeLogic):
+    """Logic asked for its windows again and again: each ask gives the next frame; the last stays."""
+
+    def __init__(self, *frames):
+        super().__init__()
+        self.frames = [list(frame) for frame in frames]
+
+    def windows(self):
+        self.given = self.frames.pop(0) if len(self.frames) > 1 else self.frames[0]
+        return list(self.given)
+
+
+class Clock:
+    """Time that passes only when slept."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def readings(*answers):
+    """A table of stand-in readings for views.look, (what is read, what comes back or what it
+    raises), and the list the names of the readings taken go into. Nothing in it touches Logic."""
+    taken = []
+
+    def take(what, answer):
+        def read(logic, name, labels=None):
+            taken.append(what)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return read
+
+    table = [(what, take(what, answer), lambda looked, value, what=what: setattr(looked, "kept_" + what, value))
+             for what, answer in answers]
+    return table, taken
+
+
+def test_look_takes_every_reading_while_no_other_window_is_there(monkeypatch):
+    table, taken = readings(("tempo", 100.0), ("locators", "cycle off"))
+    monkeypatch.setattr(views, "READINGS", table)
+    looked, missing, stopped = views.look(FakeLogic(), "Song", [])
+    assert (taken, missing, stopped) == (["tempo", "locators"], [], None)
+    assert (looked.kept_tempo, looked.kept_locators) == (100.0, "cycle off")
+
+
+def test_look_stops_at_a_window_the_tool_did_not_open_and_takes_no_reading_after_it(monkeypatch):
+    """S3 while the tool works: after each reading the windows are looked at. A window that is not
+    the project's stops the reading; the readings not taken are among the failures."""
+    table, taken = readings(("tempo", 100.0), ("locators", "cycle off"), ("note pad", "words"))
+    monkeypatch.setattr(views, "READINGS", table)
+    looked, missing, stopped = views.look(Frames([], [BOUNCING]), "Song", [])
+    assert stopped == AT_WINDOW
+    assert taken == ["tempo", "locators"] and looked.kept_tempo == 100.0
+    assert missing == ["the note pad not read (stopped: %s)" % AT_WINDOW]
+
+
+def test_look_looks_at_the_windows_after_a_reading_that_failed_too(monkeypatch):
+    """The check comes after each reading, a failed one included: the window is there, and the
+    reading stops there."""
+    table, taken = readings(("tempo", ax.LogicError("gave up waiting for the tempo")), ("locators", "cycle off"))
+    monkeypatch.setattr(views, "READINGS", table)
+    _looked, missing, stopped = views.look(Frames([BOUNCING]), "Song", [])
+    assert taken == ["tempo"]
+    assert missing == ["the tempo not read (gave up waiting for the tempo)",
+                       "the locators not read (stopped: %s)" % AT_WINDOW]
+    assert stopped == AT_WINDOW
+
+
+def test_look_passes_over_a_window_the_tool_has_just_closed(monkeypatch):
+    """The tool closes windows itself: right after a reading its own window can still be listed,
+    its title there and its words gone. It vanishes, so it is no stranger."""
+    table, taken = readings(("tempo", 100.0), ("locators", "cycle off"))
+    monkeypatch.setattr(views, "READINGS", table)
+    monkeypatch.setattr(session, "time", Clock())
+    assistant = El("AXWindow", "", "Mastering Assistant")
+    _looked, missing, stopped = views.look(Frames([assistant], []), "Song", [])
+    assert (taken, missing, stopped) == (["tempo", "locators"], [], None)
+
+
+def test_look_stops_too_when_the_windows_cannot_be_looked_at(monkeypatch):
+    """A check that itself fails is no reason to read on: the tool stops, and says why."""
+
+    class Blind(FakeLogic):
+        def windows(self):
+            raise ax.AXError(-25204, "AXWindows")
+
+    table, taken = readings(("tempo", 100.0), ("locators", "cycle off"))
+    monkeypatch.setattr(views, "READINGS", table)
+    _looked, missing, stopped = views.look(Blind(), "Song", [])
+    assert stopped == "the windows could not be checked (AXError: accessibility error -25204 on AXWindows)"
+    assert taken == ["tempo"]
+    assert missing == ["the locators not read (stopped: %s)" % stopped]

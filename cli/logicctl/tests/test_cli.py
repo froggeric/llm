@@ -118,7 +118,9 @@ def test_look_refuses_before_touching_logic(real_project, monkeypatch, capsys):
                    "(Logic Pro: Save?))\n" % real_project.stem)
 
 
-def stand_in_for_logic(monkeypatch, was_open, missing=()):
+def stand_in_for_logic(monkeypatch, was_open, missing=(), stopped=None, stranger=None):
+    """Logic, replaced: every call into it is recorded in the list that comes back. `stopped`: why
+    the reading stops; `stranger`: what the check after the close answers (None: no window)."""
     calls = []
     monkeypatch.setattr(session, "status", lambda: session.Status(running=True, accessibility=True))
     monkeypatch.setattr(session, "bundle_digest", lambda path: "same")
@@ -130,9 +132,11 @@ def stand_in_for_logic(monkeypatch, was_open, missing=()):
     monkeypatch.setattr(session, "reopen", lambda paths: calls.append(("reopened", paths)))
     monkeypatch.setattr(session, "put_back", lambda app: calls.append(("front", app)))
     monkeypatch.setattr(session, "open_project", lambda logic, path: path.stem)
+    monkeypatch.setattr(views, "stopped_by", lambda logic, name: stranger)
 
     def look(logic, name, labels):
-        return views.Looked(["C major"], "C major", 100.0, "cycle off", "off", None, {"Bass": -10.0}), list(missing)
+        return views.Looked(["C major"], "C major", 100.0, "cycle off", "off", None, {"Bass": -10.0}), \
+            list(missing), stopped
 
     monkeypatch.setattr(views, "look", look)
     return calls
@@ -177,3 +181,83 @@ def test_look_in_json(monkeypatch, capsys, tmp_path):
     assert cli.main(["look", str(tmp_path / "Song.logicx"), "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["chords"] == 1 and payload["volumes"] == {"Bass": -10.0} and payload["bundle_unchanged"] is True
+
+
+# ---- look: rule S3 while the tool works ----
+
+AT_WINDOW = "a window the tool did not open is on screen (Bounce “Song”: Bouncing)"
+EVERY_READING = ("chords and key", "tempo", "locators", "Mastering Assistant", "note pad", "volumes")
+
+
+def not_read(stopped, readings=EVERY_READING[1:]):
+    return ["the %s not read (stopped: %s)" % (what, stopped) for what in readings]
+
+
+def test_look_stops_at_a_window_the_tool_did_not_open(monkeypatch, capsys, tmp_path):
+    """S3 while the tool works, some readings made (exit 1): nothing is pressed in that window,
+    the tool's own project is closed without saving as before, and the RESULT line names it."""
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    calls = stand_in_for_logic(monkeypatch, was_open=False, missing=not_read(AT_WINDOW), stopped=AT_WINDOW)
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert "chords: 1 on the chord track, key C major" in lines          # what was read is printed
+    assert "tempo: not read (stopped: %s)" % AT_WINDOW in lines
+    assert "stopped: %s" % AT_WINDOW in lines
+    assert lines[-1] == ("RESULT Song: stopped, %s; nothing is open; not read: tempo, locators, "
+                         "Mastering Assistant, note pad, volumes" % AT_WINDOW)
+    assert calls == ["closed", ("reopened", ["/other.logicx"]), ("front", "Terminal")]
+
+
+def test_look_stopped_before_any_reading_was_made_exits_two(monkeypatch, capsys, tmp_path):
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    calls = stand_in_for_logic(monkeypatch, was_open=False, missing=not_read(AT_WINDOW, EVERY_READING),
+                               stopped=AT_WINDOW)
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 2
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-1] == ("RESULT Song: stopped, %s; nothing is open; not read: chords and key, tempo, locators, "
+                         "Mastering Assistant, note pad, volumes" % AT_WINDOW)
+    assert calls == ["closed", ("reopened", ["/other.logicx"]), ("front", "Terminal")]
+
+
+def test_look_stopped_in_a_project_that_was_open_leaves_it_open(monkeypatch, capsys, tmp_path):
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    calls = stand_in_for_logic(monkeypatch, was_open=True, missing=not_read(AT_WINDOW), stopped=AT_WINDOW)
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert "left open: it was open before" in lines
+    assert lines[-1] == ("RESULT Song: stopped, %s; it is still open, as it was; not read: tempo, locators, "
+                         "Mastering Assistant, note pad, volumes" % AT_WINDOW)
+    assert calls == [("reopened", ["/other.logicx"]), ("front", "Terminal")]
+
+
+def test_look_names_a_window_that_is_there_once_it_has_closed(monkeypatch, capsys, tmp_path):
+    """S3 after the close: the window is named too, and what was read is still printed (exit 1)."""
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    calls = stand_in_for_logic(monkeypatch, was_open=False, stranger=AT_WINDOW)
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert "volumes as Logic shows them: Bass -10.0 dB" in lines
+    assert "stopped: %s" % AT_WINDOW in lines
+    assert lines[-1] == "RESULT Song: read in Logic, then stopped, %s; nothing is open" % AT_WINDOW
+    assert calls == ["closed", ("reopened", ["/other.logicx"]), ("front", "Terminal")]
+
+
+def test_look_that_read_nothing_names_a_window_there_once_it_has_closed(monkeypatch, capsys, tmp_path):
+    """S3 holds when nothing could be read (exit 2): the RESULT line names the window too."""
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    calls = stand_in_for_logic(monkeypatch, was_open=False, stranger=AT_WINDOW)
+
+    def not_opened(logic, path):
+        raise session.ax.LogicError("Logic did not open it")
+
+    monkeypatch.setattr(session, "open_project", not_opened)
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 2
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-2:] == ["stopped: %s" % AT_WINDOW,
+                          "RESULT Song: nothing was read (LogicError: Logic did not open it); stopped, %s" % AT_WINDOW]
+    assert calls == ["closed", ("reopened", ["/other.logicx"]), ("front", "Terminal")]

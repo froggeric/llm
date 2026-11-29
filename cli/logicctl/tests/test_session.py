@@ -89,3 +89,78 @@ def test_a_window_title_in_another_unicode_form_is_the_project_s():
     assert session.project_window(logic, "Τα μαύρα ρούχα") is logic.windows()[0]
     assert session.project_window(FakeLogic(Window("Other - Tracks")), "Τα μαύρα ρούχα") is None
     assert session.question(logic, ["Τα μαύρα ρούχα"]) is None
+
+
+class Frames(FakeLogic):
+    """Logic asked for its windows again and again: each ask gives the next frame; the last stays."""
+
+    def __init__(self, *frames):
+        self.frames = [list(frame) for frame in frames]
+
+    def windows(self):
+        self.given = self.frames.pop(0) if len(self.frames) > 1 else self.frames[0]
+        return list(self.given)
+
+
+class Clock:
+    """Time that passes only when slept."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def test_while_the_tool_works_a_window_that_is_not_the_project_s_is_named_with_its_words():
+    """S3: any window other than the project's makes the tool stop, and it is named with its words."""
+    bouncing = Window("Bounce “Song”", texts=["Bouncing"])
+    assert session.stranger(FakeLogic(bouncing), "Song") == "Bounce “Song”: Bouncing"
+    untitled = Window("", texts=["You are about to delete channel strips!"])
+    assert session.stranger(FakeLogic(untitled), "Song") == "You are about to delete channel strips!"
+    assert session.stranger(FakeLogic(), "Song") is None
+
+
+def test_while_the_tool_works_the_project_s_window_the_progress_window_and_a_help_tag_are_no_stranger():
+    """The project's own window in the other Unicode form, Logic's progress window ("Logic Pro", at
+    any time) and the tooltip that follows the pointer are passed over."""
+    name = "Τα μαύρα ρούχα"
+    logic = FakeLogic(Window(unicodedata.normalize("NFD", name + " - Tracks")), Window("Logic Pro"),
+                      Window("", "AXHelpTag", ["a tip"]))
+    assert session.stranger(logic, name) is None
+
+
+def test_a_window_whose_role_cannot_be_read_is_gone():
+    """A window the tool closed stays listed for an instant, and its words go before it does;
+    sometimes its role can no longer be read. Then it is gone, and no stranger."""
+    closing = Window("Mastering Assistant", role=None, texts=["words left over"])
+    assert session.stranger(FakeLogic(closing), "Song") is None
+
+
+def test_a_window_whose_words_are_gone_and_that_vanishes_is_no_stranger(monkeypatch):
+    monkeypatch.setattr(session, "time", Clock())
+    logic = Frames([Window("Mastering Assistant")], [])
+    assert session.stranger(logic, "Song") is None
+    assert logic.frames == [[]]                      # it was looked at again, and it was gone
+
+
+def test_a_window_without_words_that_stays_counts(monkeypatch):
+    """Looked at again for up to about two seconds: it counts when it is still there, without words."""
+    monkeypatch.setattr(session, "time", Clock())
+    assert session.stranger(FakeLogic(Window("Loading…")), "Song") == "Loading…: no text"
+
+
+def test_of_two_windows_without_words_only_the_one_that_stays_counts(monkeypatch):
+    """One is closing and vanishes, the other is still there two seconds later: only that one counts."""
+    monkeypatch.setattr(session, "time", Clock())
+    closing, staying = Window("Mastering Assistant"), Window("Loading…")
+    assert session.stranger(Frames([closing, staying], [staying]), "Song") == "Loading…: no text"
+
+
+def test_a_window_that_comes_up_with_words_while_another_is_looked_at_is_named_at_once(monkeypatch):
+    monkeypatch.setattr(session, "time", Clock())
+    closing, alert = Window("Mastering Assistant"), Window("", texts=["Cancel?", "OK"])
+    assert session.stranger(Frames([closing], [closing, alert]), "Song") == "Cancel? OK"

@@ -102,6 +102,41 @@ def question(logic, names: list[str]) -> str | None:
     return None
 
 
+def stranger(logic, name: str, wait: float = 2.0) -> str | None:
+    """S3, while the tool works: the first window that is neither the project's, Logic's progress
+    window ("Logic Pro", at any time) nor a help tag (the tooltip that follows the pointer), as
+    "title: words"; None when there is none.
+
+    A window that is closing does not count. It stays listed for an instant after the tool closed
+    it, and its words go before it does: a window whose role cannot be read is gone, and one
+    without words is looked at again for up to <wait> seconds and counts only when it is still
+    there, without words."""
+    name = one_text(name)
+    silent: dict[tuple, float] = {}         # a window without words: when it was first seen so
+    while True:
+        now, listed = time.time(), set()
+        for window in logic.windows():
+            role = window.get("AXRole")
+            if role is None or role == "AXHelpTag":
+                continue                            # gone, or the tooltip that follows the pointer
+            title = one_text(window.title)
+            if names_project(title, name) or title == "Logic Pro":
+                continue                            # the project's own, or Logic's progress window
+            key = (role, title)
+            listed.add(key)
+            words = " ".join(logic.texts(window)).strip()
+            if words:
+                return (title + ": " if title else "") + words
+            silent.setdefault(key, now)
+        silent = {key: seen for key, seen in silent.items() if key in listed}
+        if not silent:
+            return None
+        stayed = [key for key, seen in silent.items() if now - seen >= wait]
+        if stayed:
+            return (stayed[0][1] + ": " if stayed[0][1] else "") + "no text"
+        time.sleep(0.25)
+
+
 def status() -> Status:
     """Logic as it is. Logic is never launched for this, and nothing is opened."""
     locked = ax.screen_locked()
