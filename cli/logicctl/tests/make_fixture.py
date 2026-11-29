@@ -19,6 +19,7 @@ from pathlib import Path
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 TINY = FIXTURES / "tiny.logicx"
 SINE = FIXTURES / "sine.wav"
+LOGICXKIT = str(Path(sys.executable).with_name("logicxkit"))    # beside this Python: PATH is not relied on
 
 
 def write_sine(path: Path, seconds: float = 1.0, rate: int = 48000) -> None:
@@ -40,7 +41,7 @@ def main() -> int:
     write_sine(SINE)
     staging = Path(tempfile.mkdtemp())
     try:
-        subprocess.run(["logicxkit", "logic", "regions", str(TINY), "--out", str(staging),
+        subprocess.run([LOGICXKIT, "logic", "regions", str(TINY), "--out", str(staging),
                         "--audio", "Audio 1:1:%s" % SINE, "--audio", "Audio 2:1:%s" % SINE], check=True)
         built = staging / "tiny.logicx"
         if not built.is_dir():
