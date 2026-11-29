@@ -27,7 +27,8 @@ def real_project():
 
 @pytest.fixture
 def project_copy(real_project, tmp_path):
-    """A throwaway copy of the real project, under a name with a space, for tests that damage it."""
+    """A throwaway copy of the real project, under a name with a space: for tests that damage it,
+    and for those that open it in Logic. An original is never damaged, never opened."""
     copy = tmp_path / "a copy.logicx"
     clone_tree(real_project, copy)
     return copy

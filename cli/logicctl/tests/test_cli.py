@@ -13,6 +13,7 @@ from logicctl.notepad import NotePad
 from logicctl.project import Plugin, Project, Region, Track
 
 REAL_LOOK, REAL_STOPPED_BY = views.look, views.stopped_by     # before any test replaces them
+REAL_CLOSE = session.close_without_saving
 
 
 def a_project() -> Project:
@@ -204,7 +205,7 @@ def stand_in_for_logic(monkeypatch, was_open, missing=(), stopped=None, stranger
     monkeypatch.setattr(session, "connect", lambda: object())
     monkeypatch.setattr(session, "open_state", lambda path: "open" if was_open else "closed")
     monkeypatch.setattr(session, "others_open", lambda logic, path: ["/other.logicx"])
-    monkeypatch.setattr(session, "close_without_saving", lambda logic, path: calls.append("closed"))
+    monkeypatch.setattr(session, "close_without_saving", lambda logic, path: calls.append("closed") or True)
     monkeypatch.setattr(session, "reopen", lambda paths: calls.append(("reopened", paths)))
     monkeypatch.setattr(session, "put_back", lambda app: calls.append(("front", app)))
     monkeypatch.setattr(session, "open_project", lambda logic, path: path.stem)
@@ -987,6 +988,36 @@ def test_closed_without_saving_is_said_only_when_the_tool_closed_something(monke
                                                          "RESULT Song: read in Logic; nothing is open"]
     assert calls == [("reopened", ["/other.logicx"]), ("front", "Terminal"),
                      ("asked again", (tmp_path / "Song.logicx").resolve())]
+
+
+def test_when_open_project_fails_before_anything_was_opened_the_line_says_nothing_was_opened(
+        monkeypatch, capsys, tmp_path):
+    """`closed without saving` is said only when the tool closed something. It was said when
+    open_project failed before anything was opened. close_without_saving runs as it is: Logic does
+    not list the project, so the tool closes nothing."""
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    calls = stand_in_for_logic(monkeypatch, was_open=False)
+    monkeypatch.setattr(session, "open_project", lambda logic, path: (_ for _ in ()).throw(
+        session.ax.LogicError("gave up waiting for Logic to open Song")))
+    monkeypatch.setattr(session, "close_without_saving", REAL_CLOSE)
+    monkeypatch.setattr(session, "connect", lambda: SimpleNamespace(documents=lambda: []))
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 2
+    assert capsys.readouterr().out.splitlines() == [
+        HEAD, NOTHING_OPENED + "; the bundle is unchanged",
+        "RESULT Song: nothing was read (LogicError: gave up waiting for Logic to open Song)"]
+    assert calls == [("reopened", ["/other.logicx"]), ("front", "Terminal"),      # and nothing closed
+                     ("asked again", (tmp_path / "Song.logicx").resolve())]
+
+
+def test_in_json_still_open_is_null_when_logic_does_not_say(monkeypatch, capsys, tmp_path):
+    """`false` there would read as "nothing is open", which the lines do not say."""
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    stand_in_for_logic(monkeypatch, was_open=False, after="unknown")
+    assert cli.main(["look", str(tmp_path / "Song.logicx"), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert (payload["still_open"], payload["result"]) == (None, NOT_SAID)
 
 
 def test_the_bundle_is_said_to_be_unchanged_only_when_it_was_compared(monkeypatch, capsys, tmp_path):

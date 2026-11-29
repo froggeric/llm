@@ -293,13 +293,15 @@ def open_project(logic, path) -> str:
     return name
 
 
-def close_without_saving(logic, path) -> None:
+def close_without_saving(logic, path) -> bool:
     """Close the project without saving. A project Logic counts as changed gets a "save?" prompt;
-    its "Don't Save" is pressed from here, for that one project."""
+    its "Don't Save" is pressed from here, for that one project. True when the tool asked Logic to
+    close it and Logic says it is closed; False when Logic did not list the project: the tool
+    closed nothing (open_project failed before anything was opened)."""
     number = next((i for i, (p, _changed) in enumerate(logic.documents(), 1)
                    if p and same_path(p, path)), None)
     if number is None:
-        return
+        return False
 
     def ask_logic():
         ax.apple('tell application id "com.apple.logic10" to close document %d saving no' % number,
@@ -314,6 +316,7 @@ def close_without_saving(logic, path) -> None:
     thread.join(35)
     # done only when Logic says "closed": `unknown` after the attempt is not "closed"
     ax.wait_for(lambda: open_state(path) == "closed" or None, "the project to close", 30)
+    return True
 
 
 def bundle_digest(path) -> str:

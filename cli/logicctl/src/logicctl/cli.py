@@ -249,7 +249,7 @@ def _bundle_note(unchanged: bool | None, not_compared: str | None = None) -> str
     return "; the bundle is unchanged" if unchanged else "; WARNING: files of the bundle changed"
 
 
-def _ending(was_open: bool, after: str, unchanged: bool | None, *, opening: bool,
+def _ending(was_open: bool, after: str, unchanged: bool | None, *, closed: bool,
             close_failed: str | None = None, unsaid: str | None = None,
             not_compared: str | None = None) -> tuple[str, str, bool]:
     """(The line that says what became of the project, what the RESULT line says is still open, and
@@ -257,8 +257,9 @@ def _ending(was_open: bool, after: str, unchanged: bool | None, *, opening: bool
 
     Logic does not say (`unsaid`: it could not be asked; `after` is `unknown`): that is said, and
     nothing of what is open. "As it was": only of a project that was open before, is still open,
-    and that Logic does not count as changed. "Closed without saving": only when the tool opened
-    the project and closed it. A project the tool opened that is still open, or whose close
+    and that Logic does not count as changed. "Closed without saving": only when the tool closed
+    the project (`closed`: close_without_saving asked Logic to, and Logic said it is closed) and
+    Logic does not list it any more. A project the tool opened that is still open, or whose close
     failed: it may still be open, and the person at the screen is told what to do."""
     bundle, failed = _bundle_note(unchanged, not_compared), ""
     if close_failed:
@@ -271,8 +272,7 @@ def _ending(was_open: bool, after: str, unchanged: bool | None, *, opening: bool
         return STILL_CHANGED, STILL_CHANGED, False
     if was_open and after == "open":
         return "left open: it was open before", AS_IT_WAS, False
-    left = "closed without saving" if opening and not was_open else (
-        NOTHING_OPENED if not was_open else NOT_OPEN_ANYMORE)
+    left = "closed without saving" if closed else (NOTHING_OPENED if not was_open else NOT_OPEN_ANYMORE)
     return left + bundle, "nothing is open", True
 
 
@@ -402,7 +402,7 @@ def _look(args, path: Path, name: str, found: Project, names: list[str], was_ope
     that the run ends with them and a code (main() is the last line of defence for the rest).
     `was_open`: whether Logic had the project open before the run (`session.asked_state`)."""
     before = front = logic = None
-    opening, others, failure, close_failed = False, [], None, None
+    closed, others, failure, close_failed = False, [], None, None
     looked, missing = views.Looked(), []
     stopped = stopped_after = None
     not_done: list[tuple[str, str]] = []            # (what could not be done once the readings were over, why)
@@ -415,7 +415,6 @@ def _look(args, path: Path, name: str, found: Project, names: list[str], was_ope
         failure = _why(e)
     else:
         try:
-            opening = True
             name = session.open_project(logic, path)
             looked, missing, stopped = views.look(logic, name, [track.name for track in found.tracks],
                                                   names=names, assistant=_has_assistant(found))
@@ -424,7 +423,7 @@ def _look(args, path: Path, name: str, found: Project, names: list[str], was_ope
         finally:
             try:
                 if not was_open:
-                    session.close_without_saving(logic, path)
+                    closed = bool(session.close_without_saving(logic, path))
             except Exception as e:                         # noqa: BLE001 - recorded, not raised: the lines print
                 close_failed = _why(e)
             stopped_after = views.stopped_by(logic, [*names, name], looked.unclosed)   # S3, once closed
@@ -446,9 +445,10 @@ def _look(args, path: Path, name: str, found: Project, names: list[str], was_ope
             unchanged = session.bundle_digest(path) == before
         except Exception as e:                             # noqa: BLE001 - said: the bundle was not compared
             not_compared = _why(e)
-    left, state, speaks_of_bundle = _ending(was_open, after, unchanged, opening=opening, close_failed=close_failed,
+    left, state, speaks_of_bundle = _ending(was_open, after, unchanged, closed=closed, close_failed=close_failed,
                                             unsaid=unsaid, not_compared=not_compared)
-    still_open = after in ("open", "changed")
+    # Logic does not say (`unknown`): neither open nor closed, in the object as in the lines
+    still_open = None if after == "unknown" else after in ("open", "changed")
     if failure:
         lines = [left if speaks_of_bundle else left + _bundle_note(unchanged, not_compared)]
         if stopped_after:                                 # S3: the window is named, nothing was read or not

@@ -286,8 +286,18 @@ def stand_in_for_the_close(monkeypatch, state):
 
 def test_a_close_ends_when_logic_says_the_project_is_closed(monkeypatch):
     logic, asked = stand_in_for_the_close(monkeypatch, "closed")
-    assert session.close_without_saving(logic, "/x/Song.logicx") is None
+    assert session.close_without_saving(logic, "/x/Song.logicx") is True     # the tool closed it
     assert len(asked) == 1 and "close document 1 saving no" in asked[0]
+
+
+def test_a_close_of_a_project_logic_does_not_list_asks_nothing_and_says_the_tool_closed_nothing(monkeypatch):
+    """open_project failed before anything was opened: the project is not among Logic's documents.
+    Nothing is asked of Logic, and the answer is that the tool closed nothing."""
+    asked = []
+    monkeypatch.setattr(session.ax, "apple", lambda script, seconds=None: asked.append(script) or (0, "", ""))
+    logic = SimpleNamespace(documents=lambda: [("/x/Other.logicx", False)])
+    assert session.close_without_saving(logic, "/x/Song.logicx") is False
+    assert asked == []
 
 
 def test_a_close_that_ends_without_logic_saying_the_project_is_closed_is_no_close(monkeypatch):
