@@ -23,8 +23,9 @@ def _why(e) -> str:
 
 def _touching_from_here() -> None:
     """Said before the first call that may touch Logic. It stays said until the run has printed
-    its own last line (`_emit`), wherever it dies before that: main() then says what may still
-    be open. It is not taken back on the way out of a guarded part: the run has not spoken yet."""
+    its own last line (`_emit`), wherever it dies before that: main() then ends the run with one
+    line that says what may still be open (`_died`). It is not taken back on the way out of a
+    guarded part: the run has not spoken yet."""
     global _touching
     _touching = True
 
@@ -490,8 +491,32 @@ def parser() -> argparse.ArgumentParser:
     one.add_argument("project", help="the .logicx folder")
     one.add_argument("--note-pad", action="store_true", help="print the note pad in full")
     one.add_argument("--json", action="store_true", help="one JSON object instead of lines")
-    one.set_defaults(func=cmd_look)
+    one.set_defaults(func=cmd_look, opens_logic=True)      # a run of it may leave a project open
     return ap
+
+
+NOT_DONE = "not done"
+
+
+def _died(args, why: str, code: int) -> int:
+    """The last line of defence, for a run that died before its own last line: one line, as every
+    run ends with one (2.3). Not "nothing was done": readings may have been made. What is still
+    open in Logic is said as far as the tool knows (S7): the project may be open when the run had
+    begun to touch Logic; nothing was opened when a `look` had not begun; and nothing is said for
+    a command that opens no project (`still_open` is null). With `--json`: one object, and nothing
+    else on stdout. `why`: the error as the lines name it."""
+    project = getattr(args, "project", None)
+    name = Path(project).stem if project else args.command
+    if _touching:
+        still_open, left = True, "; " + MAY_BE_OPEN
+    elif getattr(args, "opens_logic", False):
+        still_open, left = False, "; " + NOTHING_OPENED
+    else:
+        still_open, left = None, ""
+    said = "%s: %s (%s)%s" % (name, NOT_DONE, why, left)
+    return _emit(["RESULT " + said],
+                 {"command": args.command, "error": NOT_DONE, "detail": why, "still_open": still_open,
+                  "result": said}, args.json, code)
 
 
 def main(argv=None) -> int:
@@ -499,13 +524,9 @@ def main(argv=None) -> int:
     try:
         return args.func(args)
     except KeyboardInterrupt:
-        return 130
+        return _died(args, "stopped by Ctrl-C", 130)
     except Exception as e:                     # noqa: BLE001 - the last line of defence: a run ends with RESULT
-        print("RESULT: nothing was done (%s)" % _why(e))
-        if _touching:
-            print("Logic may still have %s open: look at Logic, and close it with \"Don't Save\" if it is."
-                  % getattr(args, "project", "its project"))
-        return EXIT_NOTHING
+        return _died(args, _why(e), EXIT_NOTHING)
 
 
 if __name__ == "__main__":

@@ -110,13 +110,17 @@ the readings: those not taken yet are `not read (stopped: …)`, and `RESULT` sa
 of the projects that were open before the run, and Logic's start screens, do not stop it; a
 window of a project that was not open before the run does, and is named.
 
-When `look` dies after its first line and before its own last line, the lines are
-`RESULT: nothing was done (…)` and `Logic may still have <project> open: look at Logic, and
-close it with "Don't Save" if it is.`
+When `look` dies after its first line and before its own last line, or is stopped with Ctrl-C,
+its last line says so and what may still be open:
+`RESULT <project>: not done (<why>); it may still be open in Logic (close it with "Don't Save")`.
+A `look` that died before it touched Logic ends with `; nothing was opened` instead. With
+`--json` it is one object, with `still_open` `true`, `false` or `null`.
 
 ## What every command promises
 
-- Its last line is `RESULT …`.
+- Its last line is `RESULT …`. A command that dies before its own last line ends with
+  `RESULT <name>: not done (<why>)` and, for `look`, what may still be open: that line is the
+  only one.
 - It exits 0 when it did what was asked, 1 when it did it partly (the line says what is missing),
   and 2 when it did nothing (the line says why).
 - Nothing is clicked that belongs to you. A question already on screen, or any project with
@@ -138,7 +142,8 @@ close it with "Don't Save" if it is.`
 | `cannot tell what Logic has open: …`, `refused, … (Logic is running but does not answer …)` | Logic runs but does not answer: macOS was not allowed to control it, or Logic is starting. |
 | `not a Logic project folder` | Not a `.logicx` folder: check the path. |
 | `cannot be read (…)` | The folder is not a project this version of logicxkit reads (an older Logic's file, or a damaged one). |
-| `RESULT: nothing was done (…)`, then `Logic may still have … open` | `look` died before its own last line (exit 2). Look at Logic; close the project with "Don't Save" if it is open. |
+| `RESULT <project>: not done (…); it may still be open in Logic (close it with "Don't Save")` | `look` died before its own last line (exit 2), or was stopped with Ctrl-C (exit 130). Look at Logic; close the project with "Don't Save" if it is open. |
+| `RESULT <name>: not done (…)` | A command died before its own last line (exit 2; 130 for Ctrl-C): the reason is in the line. A `look` that ends with `nothing was opened` touched nothing. |
 | `RESULT …: nothing was read` | No reading was made: exit 2. The reason is in the lines: `not read (…)`, or `nothing was read (<why>)`. |
 | `… not read (gave up waiting …)` in `look` | Logic's interface changed, or something is on screen. The other readings are still printed; exit 1, or 2 when nothing was read. |
 | `… window has no close button: it was left open` | The window `look` opened for that reading (the Mastering Assistant's, the Mixer's) stays open: close it by hand. |

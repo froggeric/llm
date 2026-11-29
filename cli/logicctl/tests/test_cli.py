@@ -500,27 +500,34 @@ def test_the_first_line_says_so_when_logic_has_to_be_launched(monkeypatch, capsy
         "Logic: opening Song (Logic is not running: it is launched, and is taken over for a minute or two)")
 
 
-def test_any_other_exception_still_ends_with_a_result_line_and_exits_two(monkeypatch, capsys):
-    """main() is the last line of defence: a command that dies of anything still ends with RESULT."""
+def test_a_command_that_dies_ends_with_one_line_and_exits_two(monkeypatch, capsys):
+    """main() is the last line of defence: a command that dies of anything still ends with RESULT,
+    and that line is the only one. `status` opens no project: nothing is said of what is open."""
     def dies(args):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(cli, "cmd_status", dies)
     assert cli.main(["status"]) == 2
-    assert capsys.readouterr().out == "RESULT: nothing was done (RuntimeError: boom)\n"
+    assert capsys.readouterr().out == "RESULT status: not done (RuntimeError: boom)\n"
+    assert cli.main(["status", "--json"]) == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "command": "status", "error": "not done", "detail": "RuntimeError: boom", "still_open": None,
+        "result": "status: not done (RuntimeError: boom)"}      # one object, and nothing else on stdout
 
 
 # ---- main()'s last line of defence, and readings kept when a later call fails ----
 
-MAY_STILL = "Logic may still have %s open: look at Logic, and close it with \"Don't Save\" if it is."
+CLOSE_BY_HAND = "it may still be open in Logic (close it with \"Don't Save\")"
 NOT_SAID = "Logic does not say whether the project is still open"
 
 
-def test_the_last_line_of_defence_names_what_may_still_be_open_however_late_a_command_dies(
+def test_the_last_line_of_defence_is_one_line_and_names_what_may_still_be_open_however_late_a_run_dies(
         monkeypatch, capsys, tmp_path):
     """The flag that says Logic was being touched stays set until the run has printed its own
-    last line. A command that dies outside its guards, here while rendering, after the readings
-    and the close, still has the line; it is asserted whole (the first line has "open" too)."""
+    last line. A run that dies outside its guards, here while rendering, after the readings and
+    the close, ends with one line (2.3, S7): not done (readings may have been made), and the
+    project may still be open. With --json it is one object on stdout, and the takeover line
+    stays on stderr."""
     (tmp_path / "Song.logicx").mkdir()
     monkeypatch.setattr(cli, "read_project", lambda path: a_project())
     stand_in_for_logic(monkeypatch, was_open=False)
@@ -529,25 +536,94 @@ def test_the_last_line_of_defence_names_what_may_still_be_open_however_late_a_co
         raise RuntimeError("boom")
 
     monkeypatch.setattr(cli, "render_look", dies)
+    said = "Song: not done (RuntimeError: boom); " + CLOSE_BY_HAND
     project = str(tmp_path / "Song.logicx")
     assert cli.main(["look", project]) == 2
-    assert capsys.readouterr().out.splitlines() == [
-        HEAD, "RESULT: nothing was done (RuntimeError: boom)", MAY_STILL % project]
+    assert capsys.readouterr().out.splitlines() == [HEAD, "RESULT " + said]
+    assert cli.main(["look", project, "--json"]) == 2
+    captured = capsys.readouterr()
+    assert captured.err == HEAD + "\n"
+    assert json.loads(captured.out) == {
+        "command": "look", "error": "not done", "detail": "RuntimeError: boom", "still_open": True,
+        "result": said}
 
 
-def test_the_line_of_defence_is_not_said_once_a_run_has_said_its_own_last_line(monkeypatch, capsys, tmp_path):
+def test_a_look_that_dies_before_it_touches_logic_says_that_nothing_was_opened(monkeypatch, capsys, tmp_path):
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    stand_in_for_logic(monkeypatch, was_open=False)
+
+    def dies():
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(session, "status", dies)              # the first call into the system
+    project = str(tmp_path / "Song.logicx")
+    assert cli.main(["look", project]) == 2
+    assert capsys.readouterr().out == "RESULT Song: not done (RuntimeError: boom); nothing was opened\n"
+    assert cli.main(["look", project, "--json"]) == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "command": "look", "error": "not done", "detail": "RuntimeError: boom", "still_open": False,
+        "result": "Song: not done (RuntimeError: boom); nothing was opened"}
+
+
+def test_what_may_still_be_open_is_not_said_once_a_run_has_said_its_own_last_line(monkeypatch, capsys, tmp_path):
+    """The flag does not outlive a run: a run that printed its own last line (which says what is
+    still open) takes it back, so a `look` that dies later, before it touches Logic, says that
+    nothing was opened."""
     (tmp_path / "Song.logicx").mkdir()
     monkeypatch.setattr(cli, "read_project", lambda path: a_project())
     stand_in_for_logic(monkeypatch, was_open=False)
     assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 0
     assert capsys.readouterr().out.splitlines()[-1] == "RESULT Song: read in Logic; nothing is open"
 
-    def dies(args):
+    def dies():
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(cli, "cmd_status", dies)              # a later run, one that touches nothing
-    assert cli.main(["status"]) == 2
-    assert capsys.readouterr().out == "RESULT: nothing was done (RuntimeError: boom)\n"
+    monkeypatch.setattr(session, "status", dies)
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 2
+    assert capsys.readouterr().out == "RESULT Song: not done (RuntimeError: boom); nothing was opened\n"
+
+
+def test_show_that_dies_says_nothing_of_logic(monkeypatch, capsys, real_project):
+    """It opens no project: the single line, and the object with `still_open` null."""
+    def dies(*args, **options):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(cli, "render_project", dies)
+    said = "%s: not done (RuntimeError: boom)" % real_project.stem
+    assert cli.main(["show", str(real_project)]) == 2
+    assert capsys.readouterr().out == "RESULT " + said + "\n"
+    assert cli.main(["show", str(real_project), "--json"]) == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "command": "show", "error": "not done", "detail": "RuntimeError: boom", "still_open": None,
+        "result": said}
+
+
+STOPPED = "not done (stopped by Ctrl-C)"
+
+
+def test_ctrl_c_ends_a_run_with_the_same_line_and_the_exit_stays_130(monkeypatch, capsys, tmp_path):
+    """A Ctrl-C is a run that dies too: one line, with what may still be open in Logic."""
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    stand_in_for_logic(monkeypatch, was_open=False)
+
+    def stopped(*args, **options):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "render_look", stopped)
+    said = "Song: %s; %s" % (STOPPED, CLOSE_BY_HAND)
+    project = str(tmp_path / "Song.logicx")
+    assert cli.main(["look", project]) == 130
+    assert capsys.readouterr().out.splitlines() == [HEAD, "RESULT " + said]
+    assert cli.main(["look", project, "--json"]) == 130
+    assert json.loads(capsys.readouterr().out) == {
+        "command": "look", "error": "not done", "detail": "stopped by Ctrl-C", "still_open": True,
+        "result": said}
+
+    monkeypatch.setattr(cli, "cmd_status", stopped)
+    assert cli.main(["status"]) == 130
+    assert capsys.readouterr().out == "RESULT status: %s\n" % STOPPED
 
 
 def test_readings_are_kept_when_logic_cannot_be_asked_afterwards_what_it_has_open(monkeypatch, capsys, tmp_path):
