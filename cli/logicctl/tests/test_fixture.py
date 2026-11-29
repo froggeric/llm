@@ -19,7 +19,7 @@ def tiny():
 
 def test_the_fixture_holds_two_audio_tracks_with_a_second_of_sine(tiny):
     project = read_project(tiny)
-    assert [track.name for track in project.tracks] == ["Audio 1", "Audio 2"]
+    assert [track.name for track in project.tracks] == ["sine", "Audio 2"]    # what Logic 13.0 wrote
     for track in project.tracks:
         (region,) = project.regions[track.name]
         assert abs(region.seconds - 1.0) < 0.01 and region.file == "sine.wav"

@@ -114,18 +114,37 @@ RESULT Song: read in Logic; nothing is open
 
 ```bash
 cd cli/logicctl
+.venv/bin/python -m pytest -q
+```
+
+`121 passed, 3 deselected`: the three that drive Logic for real are left out by default (below).
+The tests that read a real project take the fixture `tests/fixtures/tiny.logicx`, or the project
+named in `LOGICTOOL_TEST_PROJECT` when it is set; without either they are skipped and say so.
+With a real project the count is the same:
+
+```bash
 LOGICTOOL_TEST_PROJECT="/path/to/a real project.logicx" .venv/bin/python -m pytest -q
 ```
 
-The tests that read a real project take the one named in `LOGICTOOL_TEST_PROJECT`, or the fixture
-`tests/fixtures/tiny.logicx` when it exists; without either they are skipped and say so. The
-fixture is made once, by hand, since Logic 13 cannot make a project from a script:
+**The fixture**, `tests/fixtures/tiny.logicx`, holds two audio tracks, each with one region of a
+second of `sine.wav` (the wave is in the bundle, `Media/Audio Files/sine.wav`), and no note pad.
+Logic Pro 13.0 wrote the track names `sine` and `Audio 2` when it was made on this Mac, and
+`logicctl show` on it ends with `RESULT tiny: 2 audio tracks, 0 tracks not handled, 0 warnings`.
+`tests/test_fixture.py` says what Logic wrote: if Logic writes other names when the fixture is
+made again, change the test to what Logic wrote, and say so in the commit.
 
-1. In Logic: File › New. In the Create New Track panel choose Audio, set "Number of tracks to
-   create" to 2, press Create.
-2. File › Save: name the project `tiny`, save it into `cli/logicctl/tests/fixtures/`.
-3. File › Close Project.
-4. `.venv/bin/python tests/make_fixture.py` puts a second of sine wave on both tracks.
+The fixture is made once, by hand, since Logic 13 cannot make a project from a script:
+
+1. `.venv/bin/python tests/make_fixture.py` writes the wave, `sine.wav`, into a new folder under
+   the system's temp folder (or into the folder given as its argument) and prints where it is.
+2. In Logic: File › New, with two audio tracks (in the Create New Track panel: Audio, "Number of
+   tracks to create" 2, Create). Put a second of the wave on each track as one region: drag the
+   file onto a track. File › Save: name the project `tiny`, save it into
+   `cli/logicctl/tests/fixtures/`. File › Close Project.
+
+Of what Logic writes at a save, the repository keeps what it needs to open the project (the
+project file with its metadata and display state, `Resources/ProjectInformation.plist`, the wave);
+the window image and the file backups are left out.
 
 The tests that drive Logic for real are left out by default. They take it over for about a
 minute each, so nobody should type or click meanwhile:

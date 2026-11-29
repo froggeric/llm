@@ -1,25 +1,28 @@
 #!/usr/bin/env python3
-"""Finish the test fixture: a second of sine wave on both tracks of tests/fixtures/tiny.logicx.
+"""Write the wave of the test fixture: a second of sine wave, as sine.wav.
 
-    .venv/bin/python tests/make_fixture.py
+    .venv/bin/python tests/make_fixture.py [folder]
 
-`tiny.logicx` is made by hand in Logic first (README, Testing): an empty project with two audio
-tracks, named Audio 1 and Audio 2, saved into tests/fixtures and closed. This writes
-tests/fixtures/sine.wav and puts it on both tracks through logicxkit, then prints what the
-fixture reads as."""
+The wave goes into <folder>, or into a new folder under the system's temp folder when none is
+given. This prints where it is and the steps left to take in Logic: tests/fixtures/tiny.logicx is
+made by hand there (README, Testing), since Logic 13 cannot make a project from a script. Nothing
+here writes into tests/fixtures/."""
 import math
-import shutil
 import struct
-import subprocess
 import sys
 import tempfile
 import wave
 from pathlib import Path
 
-FIXTURES = Path(__file__).resolve().parent / "fixtures"
-TINY = FIXTURES / "tiny.logicx"
-SINE = FIXTURES / "sine.wav"
-LOGICXKIT = str(Path(sys.executable).with_name("logicxkit"))    # beside this Python: PATH is not relied on
+WAVE = "sine.wav"
+STEPS = (
+    "The project is made by hand in Logic (README, Testing):",
+    "1. File › New. In the Create New Track panel choose Audio, set \"Number of tracks to create\" "
+    "to 2, press Create.",
+    "2. Drag this wave onto each track, as one region: a second on each.",
+    "3. File › Save. Name the project `tiny` and save it into cli/logicctl/tests/fixtures/.",
+    "4. File › Close Project.",
+)
 
 
 def write_sine(path: Path, seconds: float = 1.0, rate: int = 48000) -> None:
@@ -34,26 +37,22 @@ def write_sine(path: Path, seconds: float = 1.0, rate: int = 48000) -> None:
         out.writeframes(bytes(frames))
 
 
-def main() -> int:
-    if not TINY.is_dir():
-        sys.stderr.write("make %s first (README, Testing)\n" % TINY)
-        return 2
-    write_sine(SINE)
-    staging = Path(tempfile.mkdtemp())
-    try:
-        subprocess.run([LOGICXKIT, "logic", "regions", str(TINY), "--out", str(staging),
-                        "--audio", "Audio 1:1:%s" % SINE, "--audio", "Audio 2:1:%s" % SINE], check=True)
-        built = staging / "tiny.logicx"
-        if not built.is_dir():
-            sys.stderr.write("logicxkit wrote no project\n")
-            return 1
-        shutil.rmtree(TINY)
-        shutil.move(str(built), str(TINY))
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
-    subprocess.run([sys.executable, "-m", "logicctl.cli", "show", str(TINY)], check=False)
+def main(folder=None) -> int:
+    """Write sine.wav into <folder> (a new folder under the system's temp folder when none is
+    given), and print where it is and the steps left to take in Logic."""
+    where = (Path(folder).resolve() if folder is not None
+             else Path(tempfile.mkdtemp(prefix="logicctl-fixture-")))
+    where.mkdir(parents=True, exist_ok=True)
+    path = where / WAVE
+    write_sine(path)
+    print(path)
+    print()
+    print("\n".join(STEPS))
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    if len(sys.argv) > 2:
+        sys.stderr.write("usage: %s [folder]\n" % Path(sys.argv[0]).name)
+        sys.exit(2)
+    sys.exit(main(sys.argv[1]) if len(sys.argv) > 1 else main())
