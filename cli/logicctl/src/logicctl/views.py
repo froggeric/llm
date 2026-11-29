@@ -9,7 +9,27 @@ from .session import names_project, one_text, project_window, stranger
 
 NOTE_PADS_MENU = "View>Note Pads"
 MIXER_MENU = "Window>Open Mixer"
+ASSISTANT_MENU = "Mix>Mastering Assistant…"
 MIXER_SHOWN_IN_PROJECT_WINDOW = "the Mixer is shown in the project's window, and was left there"
+NOTHING_PRESSED = "nothing was pressed"
+
+
+def in_front(logic, name: str):
+    """The project's window, when it is there and it is the window a menu press acts on: the
+    app's main window, known by its title. Otherwise nothing is pressed (S2: a menu acts on
+    whichever window is in front, and that may be a project of the user's): a LogicError says
+    why, and ends with "nothing was pressed"."""
+    window = project_window(logic, name)
+    if window is None:
+        raise ax.LogicError("the project's window is not in Logic's list: " + NOTHING_PRESSED)
+    main = logic.main_window()
+    if main is None:
+        raise ax.LogicError("Logic names no main window: the project's window may not be the one "
+                            "in front: " + NOTHING_PRESSED)
+    if not names_project(main.title, name):
+        raise ax.LogicError("another window is in front, not the project's (%s): %s"
+                            % (main.title[:40], NOTHING_PRESSED))
+    return window
 
 
 def chord_count(names: list[str]) -> int:
@@ -76,7 +96,7 @@ def close_window(logic, window) -> None:
 
 def mastering_assistant(logic, name: str) -> str:
     """'on' or 'off': the Mastering Assistant of the Stereo Out, as its window shows it."""
-    logic.click_menu("Mix>Mastering Assistant…")
+    logic.click_menu(ASSISTANT_MENU, in_front(logic, name))
     window = ax.wait_for(lambda: assistant_window(logic, name), "the Mastering Assistant window", 20)
     try:
         return "on" if assistant_power(window).get("AXValue") == 1 else "off"
@@ -90,16 +110,20 @@ def text_area(window):
 
 def note_pad(logic, name: str) -> str | None:
     """The note pad as Logic shows it. Its pane is shown only while View › Note Pads is on:
-    when the tool has to switch it on, it switches it off again."""
+    when the tool has to switch it on, it switches it off again, also when the wait for it fails
+    (the wait is inside the try). Each press comes after the guard `in_front`: nothing is pressed
+    while another window is in front."""
     shown = text_area(project_window(logic, name))
     if shown is not None:
         return shown.get("AXValue")
-    logic.click_menu(NOTE_PADS_MENU)
-    shown = ax.wait_for(lambda: text_area(project_window(logic, name)), "the note pad", 15)
+    logic.click_menu(NOTE_PADS_MENU, in_front(logic, name))
     try:
-        return shown.get("AXValue")
+        return ax.wait_for(lambda: text_area(project_window(logic, name)), "the note pad", 15).get("AXValue")
     finally:
-        logic.click_menu(NOTE_PADS_MENU)
+        try:
+            logic.click_menu(NOTE_PADS_MENU, in_front(logic, name))
+        except ax.LogicError as e:        # the pane could not be switched off: say what may be left on
+            raise ax.LogicError("the note pad pane may be left on in %s (%s)" % (name, e)) from e
 
 
 def _text_fields(element, acc=None):
@@ -154,9 +178,10 @@ def volumes(logic, name: str, labels: list[str],
 
     A Mixer window of the project that is open before the tool does anything is read where it is:
     the menu is not clicked, and the window is left as it is. Otherwise Window › Open Mixer is
-    clicked once (clicking it again would open a second Mixer window: it is not a toggle), and the
-    window that appears is the tool's: it is closed in a `finally`, also when the read-outs never
-    come.
+    clicked once, after the guard `in_front`: nothing is pressed while the project's window is
+    not the one in front. (Clicking it again would open a second Mixer window: it is not a
+    toggle.) The window that appears is the tool's: it is closed in a `finally`, also when the
+    read-outs never come.
 
     The tool never presses a close button in the project's own window. The window titled
     "<name> - Mixer: …" is a window of its own only when its position and size differ from those
@@ -165,9 +190,9 @@ def volumes(logic, name: str, labels: list[str],
     the exit of `look` is 1."""
     if mixer_window(logic, name) is not None:
         return ax.wait_for(lambda: _read_outs(logic, name, labels), "the mixer's volume read-outs", 25)
-    project = project_window(logic, name)
-    place = None if project is None else (project.get("AXPosition"), project.get("AXSize"))
-    logic.click_menu(MIXER_MENU)
+    project = in_front(logic, name)       # a menu acts on the window in front: the project's, or nothing is pressed
+    place = (project.get("AXPosition"), project.get("AXSize"))
+    logic.click_menu(MIXER_MENU, project)
     try:
         return ax.wait_for(lambda: _read_outs(logic, name, labels), "the mixer's volume read-outs", 25)
     finally:

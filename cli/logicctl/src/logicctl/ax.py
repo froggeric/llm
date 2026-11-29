@@ -335,6 +335,10 @@ class Logic:
     def windows(self):
         return self.app.attr("AXWindows") or []
 
+    def main_window(self):
+        """The app's main window: the one a menu press acts on. None when Logic names none."""
+        return self.app.get("AXMainWindow")
+
     def window(self, title):
         """The window with exactly this title."""
         for w in self.windows():
@@ -380,26 +384,30 @@ class Logic:
             self.app.set("AXFrontmost", True)
             wait_for(self.frontmost, "Logic to come to the front", 5)
 
-    def focus_tracks(self):
-        """Give keyboard focus to a project's Tracks area. Logic offers its full menus only while
-        it is the active app and that area has the focus; both are lost when another app is used."""
-        for w in self.windows():
-            area = find(w, role="AXScrollArea",
-                        where=lambda e: any(k.role == "AXLayoutArea" for k in children(e)))
-            if area is not None:
-                area.set("AXFocused", True)
-                return
+    def focus_tracks(self, window):
+        """Give keyboard focus to the Tracks area of <window>, the project's own: another window
+        may be a project of the user's, and is never touched. Logic offers its full menus only
+        while it is the active app and that area has the focus; both are lost when another app is
+        used."""
+        area = find(window, role="AXScrollArea",
+                    where=lambda e: any(k.role == "AXLayoutArea" for k in children(e)))
+        if area is not None:
+            area.set("AXFocused", True)
+            return
         time.sleep(0.3)
 
-    def come_forward(self):
+    def come_forward(self, window):
         if not self.frontmost():
             self.activate()
-        self.focus_tracks()
+        self.focus_tracks(window)
 
-    def menu(self, path):
+    def menu(self, path, window):
         """The menu item given as "Edit>Tempo>Apply Region Tempo to Project Tempo…", enabled.
-        Menus are rebuilt just after an operation, and shrink to a short list while another app is
-        in front: Logic is brought forward and asked again until the item is there."""
+        `window`: the project's window the menu acts on; the caller has seen to it that it is the
+        app's main window, since a menu acts on whichever window is in front. Menus are rebuilt
+        just after an operation, and shrink to a short list while another app is in front: Logic
+        is brought forward, the Tracks area of that window is given the focus, and the item is
+        asked for again until it is there."""
         parts = path.split(">")
         last = "not found"
         for attempt in range(8):
@@ -423,12 +431,13 @@ class Logic:
             except (LookupError, AXError) as e:
                 last = str(e)
             if attempt == 0:
-                self.come_forward()
+                self.come_forward(window)
             time.sleep(0.5)
         raise LogicError("Logic has no usable menu item %s (%s)" % (" › ".join(parts), last))
 
-    def click_menu(self, path):
-        self.menu(path).perform("AXPress")
+    def click_menu(self, path, window):
+        """Press the menu item. `window`: the project's window the menu acts on (see `menu`)."""
+        self.menu(path, window).perform("AXPress")
 
     def documents(self):
         """[(path, changed since its last save)] for the projects Logic has open."""
@@ -489,7 +498,7 @@ def select_region(logic, window, track):
     if len(found) != 1:
         raise LogicError("expected one region on %r, found %d" % (track, len(found)))
     region = found[0]
-    logic.click_menu("Edit>Select>Deselect All")
+    logic.click_menu("Edit>Select>Deselect All", window)
     region.set("AXSelected", True)
 
     def selected():

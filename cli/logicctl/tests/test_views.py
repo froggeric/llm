@@ -16,11 +16,12 @@ class El:
         self.role = role
         self._description, self._title, self._value, self._kids = description, title, value, kids
         self.subrole, self.at, self.size = None, None, None     # as get() hands them out
+        self.enabled = None                                      # AXEnabled, when it is read
 
     def get(self, name, default=None):
         values = {"AXRole": self.role, "AXValue": self._value, "AXDescription": self._description,
                   "AXTitle": self._title, "AXSubrole": self.subrole, "AXPosition": self.at,
-                  "AXSize": self.size}
+                  "AXSize": self.size, "AXEnabled": self.enabled}
         return values[name] if name in values else default
 
     def attr(self, name):
@@ -299,16 +300,21 @@ class MixerLogic(FakeLogic):
         self.project.at, self.project.size = PROJECT_WINDOW
         self.shown, self.pressed, self.closed = ([] if mixer is None else [mixer]), [], []
         self.mixer_place, self.read_outs = mixer_place, read_outs
+        self.main, self.pressed_in = self.project, []    # the project's window is the app's main window
 
     def windows(self):
         return [self.project, *self.shown]              # the project's window, then what is shown beside it
+
+    def main_window(self):
+        return self.main
 
     def mixers(self):
         """The Mixer windows Logic lists, besides the project's window."""
         return list(self.shown)
 
-    def click_menu(self, path):
+    def click_menu(self, path, window=None):
         self.pressed.append(path)
+        self.pressed_in.append(window)
         if path == views.MIXER_MENU:
             channels = (("Bass", "-10.0"),) if self.read_outs else ()
 
@@ -326,6 +332,7 @@ def test_the_mixer_window_the_tool_opened_is_closed_again():
     logic = MixerLogic()
     assert views.volumes(logic, "Song", ["Bass"]) == {"Bass": -10.0}
     assert (logic.pressed, logic.closed, logic.mixers()) == ([views.MIXER_MENU], ["Mixer"], [])
+    assert logic.pressed_in == [logic.project]          # pressed for the project's window, which is the main one
 
 
 def test_the_mixer_window_the_tool_opened_is_closed_though_the_read_outs_never_come(monkeypatch):
@@ -399,3 +406,147 @@ def test_look_does_not_open_the_mastering_assistant_menu_when_the_project_has_no
     assert taken == ["tempo", "note pad"]
     assert getattr(looked, "kept_Mastering Assistant") == "none in this project"
     assert (missing, stopped) == ([], None)
+
+
+# ---- a menu acts on whichever window is in front: the guard before each press (S2) ----
+
+NOTHING_PRESSED = "nothing was pressed"
+NO_WINDOW = "the project's window is not in Logic's list: "
+NO_MAIN = "Logic names no main window: the project's window may not be the one in front: "
+OTHER_IN_FRONT = "another window is in front, not the project's (Other - Tracks): "
+OWN, THEIRS = El("AXWindow", "", "Song - Tracks"), El("AXWindow", "", "Other - Tracks")
+ASSISTANT_MENU = "Mix>Mastering Assistant…"
+THE_THREE = (views.mastering_assistant, views.note_pad, lambda logic, name: views.volumes(logic, name, ["Bass"]))
+
+
+class WithMainWindow(FakeLogic):
+    """Logic with the windows given, `main` as the app's main window (None: Logic names none), and
+    every menu press recorded with the window it was asked to act on."""
+
+    def __init__(self, *windows, main=None):
+        super().__init__(*windows)
+        self.main, self.pressed = main, []
+
+    def main_window(self):
+        return self.main
+
+    def click_menu(self, path, window=None):
+        self.pressed.append((path, window))
+
+
+@pytest.mark.parametrize("windows, main, reason", [
+    ([], None, NO_WINDOW),                            # the project's window is not there
+    ([THEIRS], None, NO_WINDOW),                      # there is a window, but it is not the project's
+    ([OWN], None, NO_MAIN),                           # the project's is there; Logic names no main window
+    ([OWN, THEIRS], THEIRS, OTHER_IN_FRONT)])         # a project of the user's is in front
+def test_no_menu_is_pressed_unless_the_project_s_window_is_the_main_one(monkeypatch, windows, main, reason):
+    """A menu acts on whichever window is in front. The three readings that press a menu first make
+    sure that the project's window is there and is the app's main window; otherwise nothing is
+    pressed, and the reading says so and why (S2: the press would land in a project of the user's)."""
+    monkeypatch.setattr(ax, "time", Clock())
+    logic = WithMainWindow(*windows, main=main)
+    for read in THE_THREE:
+        with pytest.raises(ax.LogicError) as failed:
+            read(logic, "Song")
+        assert str(failed.value) == reason + NOTHING_PRESSED
+    assert logic.pressed == []
+
+
+def test_a_menu_is_pressed_for_the_project_s_window_when_it_is_the_main_one(monkeypatch):
+    """And the note pad is switched off again when the wait for it fails: the wait is inside the
+    try, so View › Note Pads is pressed a second time."""
+    monkeypatch.setattr(ax, "time", Clock())
+    logic = WithMainWindow(OWN, main=OWN)
+    with pytest.raises(ax.LogicError, match="gave up waiting for the note pad"):
+        views.note_pad(logic, "Song")
+    assert logic.pressed == [(views.NOTE_PADS_MENU, OWN), (views.NOTE_PADS_MENU, OWN)]
+
+
+def test_the_note_pad_is_not_switched_off_in_a_window_that_came_in_front(monkeypatch):
+    """Somebody clicked a project of theirs while the tool waited for the pane: View › Note Pads
+    is not pressed a second time, which would toggle the pane there. The reading says what may be
+    left on in the project."""
+    monkeypatch.setattr(ax, "time", Clock())
+    logic = WithMainWindow(OWN, THEIRS, main=OWN)
+
+    def click_menu(path, window=None):
+        WithMainWindow.click_menu(logic, path, window)
+        logic.main = THEIRS
+
+    logic.click_menu = click_menu
+    with pytest.raises(ax.LogicError) as failed:
+        views.note_pad(logic, "Song")
+    assert str(failed.value) == "the note pad pane may be left on in Song (%s%s)" % (OTHER_IN_FRONT, NOTHING_PRESSED)
+    assert logic.pressed == [(views.NOTE_PADS_MENU, OWN)]
+
+
+def test_look_presses_no_menu_while_the_project_s_window_is_not_the_main_one(monkeypatch):
+    """Review probe 3, with the readings as they are: the three that press a menu are not read and
+    say that nothing was pressed; the others are read as before, and the reading goes on."""
+    monkeypatch.setattr(ax, "time", Clock())
+    own = El("AXWindow", "", "Song - Tracks", None, El("AXLayoutArea", "chord track"),
+             El("AXSlider", "Tempo", value=120.0), El("AXLayoutItem", "cycle region"))
+    logic = WithMainWindow(own, THEIRS, main=THEIRS)
+    looked, missing, stopped = views.look(logic, "Song", [], names=["Other"])
+    assert looked.made == ["chords and key", "tempo", "locators"]
+    assert missing == ["the %s not read (LogicError: %s%s)" % (what, OTHER_IN_FRONT, NOTHING_PRESSED)
+                       for what in ("Mastering Assistant", "note pad", "volumes")]
+    assert (stopped, logic.pressed) == (None, [])
+
+
+class Area(El):
+    """A Tracks area, as focus_tracks knows one (a scroll area with a layout area in it), that
+    remembers what was set on it."""
+
+    def __init__(self):
+        super().__init__("AXScrollArea", "", "", None, El("AXLayoutArea"))
+        self.focused = None
+
+    def set(self, name, value):
+        self.focused = (name, value)
+
+
+class AppEl:
+    """The app as ax.Logic asks it: its menu bar frame by frame (each ask gives the next; the last
+    stays), whether it is frontmost, and what is set on it."""
+
+    def __init__(self, *menu_bars):
+        self.bars, self.front, self.set_to = list(menu_bars), False, []
+
+    def attr(self, name):
+        if name == "AXMenuBar":
+            return self.bars.pop(0) if len(self.bars) > 1 else self.bars[0]
+        raise KeyError(name)
+
+    def get(self, name, default=None):
+        return self.front if name == "AXFrontmost" else default
+
+    def set(self, name, value):
+        self.set_to.append((name, value))
+        self.front = value
+
+
+def item(title):
+    it = El("AXMenuItem", "", title)
+    it.enabled = True
+    return it
+
+
+def test_the_tracks_area_that_gets_the_focus_is_the_project_s_own(monkeypatch):
+    """While another app is in front Logic shows a short menu; the app is brought forward and a
+    Tracks area is given the focus so that the full menus come back. That area is the one in the
+    window the caller named, the project's own: never the first window with one, which may be a
+    project of the user's."""
+    monkeypatch.setattr(ax, "time", Clock())
+    short = El("AXMenuBar", "", "", None, El("AXMenuBarItem", "", "File"))
+    full = El("AXMenuBar", "", "", None, El("AXMenuBarItem", "", "File"),
+              El("AXMenuBarItem", "", "Mix", None, El("AXMenu", "", "", None, item("Mastering Assistant…"))))
+    logic = object.__new__(ax.Logic)                  # the method alone: no Logic is connected
+    logic.app = AppEl(short, full)
+    mine, theirs = Area(), Area()
+    own = El("AXWindow", "", "Song - Tracks", None, El("AXGroup", "", "", None, mine))
+    assert logic.menu(ASSISTANT_MENU, own).title == "Mastering Assistant…"
+    assert (mine.focused, theirs.focused, logic.app.set_to) == (
+        ("AXFocused", True), None, [("AXFrontmost", True)])
+    logic.focus_tracks(El("AXWindow", "", "Stereo Out"))     # no Tracks area there: nothing is touched
+    assert (mine.focused, theirs.focused) == (("AXFocused", True), None)
