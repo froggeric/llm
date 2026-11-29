@@ -1,0 +1,91 @@
+import unicodedata
+
+"""The session's judgements, on stand-ins for Logic's windows (no Logic needed)."""
+from logicctl import session
+
+
+class Window:
+    def __init__(self, title="", role="AXWindow", texts=()):
+        self.title, self.role, self.words = title, role, list(texts)
+
+    def get(self, name, default=None):
+        return self.role if name == "AXRole" else default
+
+
+class FakeLogic:
+    def __init__(self, *windows):
+        self._windows = windows
+
+    def windows(self):
+        return list(self._windows)
+
+    def texts(self, window):
+        return window.words
+
+
+def test_a_help_tag_the_start_screen_and_the_project_window_are_no_question():
+    logic = FakeLogic(Window("", "AXHelpTag"), Window("Song - Tracks"))
+    assert session.question(logic, ["Song"]) is None
+    assert session.question(FakeLogic(Window("", "AXHelpTag"), Window("Choose a Project")), []) is None
+    assert session.question(FakeLogic(Window("Logic Pro")), []) is None
+
+
+def test_a_window_of_logic_s_own_is_named_with_its_words():
+    logic = FakeLogic(Window("", "AXHelpTag"), Window("Song - Tracks"),
+                      Window("", "AXWindow", ["You are about to delete channel strips!"]))
+    assert session.question(logic, ["Song"]) == "You are about to delete channel strips!"
+    titled = FakeLogic(Window("Bounce “Song”", texts=["Bouncing"]))
+    assert session.question(titled, ["Song"]) == "Bounce “Song”: Bouncing"
+
+
+def test_a_project_window_when_logic_names_no_project_counts_as_a_question():
+    """With a save prompt up, Logic lists no documents but still shows the project's window."""
+    assert session.question(FakeLogic(Window("Song - Tracks")), []) == "Song - Tracks: no text"
+
+
+def test_summary_names_what_is_open():
+    assert session.summary(session.Status(running=False)) == "Logic is not running"
+    two = session.Status(running=True, documents=[("/a.logicx", False), ("/b.logicx", True)])
+    assert session.summary(two) == "Logic running, 2 projects open, 1 with unsaved changes"
+    one = session.Status(running=True, documents=[("/a.logicx", False)])
+    assert session.summary(one) == "Logic running, 1 project open, 0 with unsaved changes"
+    silent = session.Status(running=True, error="macOS has not allowed control of Logic")
+    assert session.summary(silent) == "cannot tell what Logic has open: macOS has not allowed control of Logic"
+    asking = session.Status(running=True, question="Logic Pro: Save?")
+    assert session.summary(asking) == "Logic is running with a question on screen and no project it will name"
+
+
+def test_refusals():
+    free = session.Status(running=True, accessibility=True, documents=[("/a.logicx", False)])
+    assert session.refusals(free) == []
+    busy = session.Status(running=True, accessibility=True, screen_locked=True,
+                           documents=[("", True)], question="Logic Pro: Save?")
+    reasons = session.refusals(busy)
+    assert reasons == ["the screen is locked",
+                       "Logic has a window of its own on screen (Logic Pro: Save?)",
+                       "Logic has a project never saved open with unsaved changes"]
+    deaf = session.Status(running=True, accessibility=True, error="does not answer")
+    assert session.refusals(deaf) == ["Logic is running but does not answer (does not answer)"]
+
+def test_the_module_hides_no_built_in():
+    """A function called `open` was almost the name here, and it hid the built-in one: bundle_digest
+    then tried to open a file in Logic. The built-in must stay reachable."""
+    assert "open" not in vars(session)
+
+
+def test_a_path_in_another_unicode_form_is_the_same_project(tmp_path):
+    """Review focus 2: macOS hands a path back in another form than it was given, a decomposed
+    one for accented and Greek letters."""
+    given = tmp_path / "Τα μαύρα ρούχα.logicx"
+    given.mkdir()
+    handed_back = unicodedata.normalize("NFD", str(given))
+    assert handed_back != str(given)
+    assert session.same_path(given, handed_back)
+    assert not session.same_path(given, tmp_path / "other.logicx")
+
+
+def test_a_window_title_in_another_unicode_form_is_the_project_s():
+    logic = FakeLogic(Window(unicodedata.normalize("NFD", "Τα μαύρα ρούχα - Tracks")))
+    assert session.project_window(logic, "Τα μαύρα ρούχα") is logic.windows()[0]
+    assert session.project_window(FakeLogic(Window("Other - Tracks")), "Τα μαύρα ρούχα") is None
+    assert session.question(logic, ["Τα μαύρα ρούχα"]) is None
