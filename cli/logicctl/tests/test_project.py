@@ -1,4 +1,10 @@
-from logicctl.project import bar_text, missing_plugins, pan_text, read_project
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from logicctl import project as project_module
+from logicctl.project import CannotSay, bar_text, missing_plugins, pan_text, read_project
 
 
 def test_pan_and_bar_text():
@@ -38,3 +44,63 @@ def test_a_deleted_audio_file_is_reported(project_copy):
 def test_the_plug_in_check_answers_a_list(real_project):
     """Only as complete as the system's Audio Unit list: here just the shape is checked."""
     assert isinstance(missing_plugins(real_project), list)
+
+
+# ---- the plug-in check against what auval -l lists ----
+
+LISTED = ("aufx Tk25 WsFy  -  Wavesfactory: Trackspacer 2.5     (file:///Library/…) [AUv2]\n"
+          "aufx PvWr PLVR  -  Polyverse Music: Wider     (file:///Library/…) [AUv2]\n")
+TRACKSPACER, WIDER, NOVA = ("aufx", "Tk25", "WsFy"), ("aufx", "PvWr", "PLVR"), ("aufx", "Td5a", "Tdrl")
+
+
+def a_runner(answer):
+    """A stand-in for subprocess.run, as missing_plugins runs auval -l; answer: (exit code, output)."""
+    def run(argv, **options):
+        return subprocess.CompletedProcess(argv, answer[0], stdout=answer[1], stderr="")
+
+    return run
+
+
+def the_project_holds(monkeypatch, *components):
+    """The project on disk is said to hold these third-party components: (type, subtype, maker)."""
+    refs = [SimpleNamespace(component=one, native=False, name="%s/%s" % (one[2], one[1])) for one in components]
+    monkeypatch.setattr(project_module, "first_project_data", lambda path: b"")
+    monkeypatch.setattr(project_module, "project_plugins", lambda data: refs)
+
+
+def test_the_plug_ins_this_mac_lists_are_not_missing(tmp_path, monkeypatch):
+    the_project_holds(monkeypatch, TRACKSPACER, WIDER)
+    assert missing_plugins(tmp_path / "Song.logicx", run=a_runner((0, LISTED))) == []
+
+
+def test_a_plug_in_this_mac_does_not_list_is_named_by_its_maker_and_code(tmp_path, monkeypatch):
+    the_project_holds(monkeypatch, TRACKSPACER, NOVA)
+    assert missing_plugins(tmp_path / "Song.logicx", run=a_runner((0, LISTED))) == ["Tdrl/Td5a"]
+
+
+def test_the_list_is_read_with_auval_l_and_nothing_else(tmp_path, monkeypatch):
+    """`auval -l` opens no Audio Unit. `auval -a` opens every one, and crashes on macOS 27.2.1."""
+    the_project_holds(monkeypatch, TRACKSPACER)
+    asked = []
+
+    def run(argv, **options):
+        asked.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout=LISTED, stderr="")
+
+    assert missing_plugins(tmp_path / "Song.logicx", run=run) == []
+    assert [argv[1:] for argv in asked] == [["-l"]]
+
+
+def test_when_the_list_cannot_be_read_nothing_is_said_of_the_plug_ins(tmp_path, monkeypatch):
+    """Never "every plug-in missing": a non-zero exit, with or without output, and no output."""
+    the_project_holds(monkeypatch, TRACKSPACER, NOVA, WIDER)
+    for answer in ((139, ""), (1, LISTED), (0, "")):
+        with pytest.raises(CannotSay):
+            missing_plugins(tmp_path / "Song.logicx", run=a_runner(answer))
+
+
+def test_without_auval_nothing_is_said_of_the_plug_ins(tmp_path, monkeypatch):
+    the_project_holds(monkeypatch, TRACKSPACER)
+    monkeypatch.setattr(project_module.shutil, "which", lambda name: None)
+    with pytest.raises(CannotSay):
+        missing_plugins(tmp_path / "Song.logicx", run=a_runner((0, LISTED)))

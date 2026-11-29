@@ -1,19 +1,17 @@
 """A project on disk: what it holds, read through logicxkit, without Logic."""
 from __future__ import annotations
 
-import contextlib
 import datetime
-import io
-import json
 import os
-from argparse import Namespace
+import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from logicxkit.logic import _plugins_cmd
 from logicxkit.logic._edit import first_project_data
 from logicxkit.logic._plugins_cmd import project_plugins
 from logicxkit.logic.services.mixer.levels import read_levels
+from logicxkit.logic.services.mixer.plugins import installed_from_auval
 from logicxkit.logic.services.project.manifest import read_manifest
 from logicxkit.logic.services.regions.audio_regions import read_audio_regions
 from logicxkit.logic.services.song.markers import read_markers
@@ -108,21 +106,38 @@ def missing_audio_files(project: Path, data: bytes, track_count: int | None) -> 
     return sorted(missing)
 
 
-def missing_plugins(project: Path) -> list[str]:
-    """Third-party plug-ins this Mac does not list, as logicxkit reads the system's Audio Units.
-    Slow the first time (it scans the Audio Units), and only as complete as that list is."""
-    args = Namespace(project=str(project), json=True, validate=False, rescan=False)
-    with contextlib.redirect_stdout(io.StringIO()) as out:
-        _plugins_cmd.cmd_plugins(args)
-    lines = out.getvalue().splitlines()
-    starts = [i for i, line in enumerate(lines) if line.lstrip().startswith(("[", "{"))]
-    if not starts:
-        return []                           # nothing to check: no third-party slot in the project
-    report = json.loads("\n".join(lines[starts[0]:]))
-    if isinstance(report, dict):
-        report = [report]
-    return sorted({slot["name"] for item in report for slot in item.get("slots", [])
-                   if slot.get("status") in ("missing", "broken")})
+class CannotSay(Exception):
+    """The list of this Mac's Audio Units could not be read: nothing can be said of the plug-ins."""
+
+
+def listed_components(run=subprocess.run) -> set[tuple[str, str, str]]:
+    """What `auval -l` lists, each Audio Unit as (type, subtype, manufacturer). It opens nothing,
+    unlike `auval -a`, which opens every Audio Unit (and crashes on macOS 27.2.1). `CannotSay`
+    when the list cannot be read."""
+    auval = shutil.which("auval")
+    if auval is None:
+        raise CannotSay("there is no auval on this Mac")
+    try:
+        answer = run([auval, "-l"], capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise CannotSay("auval -l did not answer in time") from None
+    except OSError as e:
+        raise CannotSay("auval -l could not be run (%s)" % e) from None
+    if answer.returncode:
+        raise CannotSay("auval -l exited with %d" % answer.returncode)
+    found = installed_from_auval(answer.stdout or "")
+    if not found:
+        raise CannotSay("auval -l listed no Audio Unit")
+    return found
+
+
+def missing_plugins(project: Path, run=subprocess.run) -> list[str]:
+    """Third-party plug-ins this Mac does not list, by maker and component code: the project's
+    third-party components against the list `auval -l` gives (`listed_components`), which can be
+    incomplete. `CannotSay` when that list cannot be read: then never "all of them missing"."""
+    refs = [ref for ref in project_plugins(first_project_data(Path(project))) if ref.component and not ref.native]
+    listed = listed_components(run)
+    return sorted({ref.name for ref in refs if ref.component not in listed})
 
 
 def read_project(path: Path) -> Project:

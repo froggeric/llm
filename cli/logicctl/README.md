@@ -62,7 +62,8 @@ RESULT Song: 8 audio tracks, 2 tracks not handled, 2 warnings
 - Tracks whose channel is not an audio channel are listed as not handled and never changed.
 - A third-party plug-in is named by its manufacturer and component code (as `WsFy/Tk25`). With
   `--check-plugins` the ones this Mac does not list are named too; that reads the system's Audio
-  Unit list, which can be incomplete, and it is slow the first time.
+  Unit list with `auval -l`, which opens nothing and can be incomplete. When that list cannot be
+  read, the warnings say so and `show` exits 1.
 - `--regions` lists every audio region, `--markers` every marker, `--note-pad` prints the note pad.
 - `--json` prints the same information as one JSON object, all of it whatever the flags.
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from logicctl import cli, session, views
+from logicctl import cli, project as project_module, session, views
 from logicctl.notepad import NotePad
 from logicctl.project import Plugin, Project, Region, Track
 
@@ -501,3 +501,34 @@ def test_the_last_line_of_defence_says_when_logic_may_be_left_with_something_ope
     lines = capsys.readouterr().out.splitlines()
     assert lines[-1] == "RESULT: nothing was done (RuntimeError: boom)"
     assert "Song" in lines[-2] and "open" in lines[-2]
+
+
+# ---- show --check-plugins: what this Mac lists, or that it cannot be said ----
+
+def cannot_say(path):
+    raise project_module.CannotSay("auval -l exited with 139")
+
+
+def test_show_names_a_plug_in_this_mac_does_not_list(real_project, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "missing_plugins", lambda path: ["Tdrl/Td5a"])
+    assert cli.main(["show", str(real_project), "--check-plugins"]) == 0
+    assert "1 plug-in this Mac does not list (Tdrl/Td5a); that list can be incomplete" in capsys.readouterr().out
+
+
+def test_show_says_when_it_cannot_say_and_names_no_plug_in_as_missing(real_project, monkeypatch, capsys):
+    """The list of this Mac's Audio Units cannot be read: said among the warnings, exit 1 (not 2,
+    "cannot be read" is for the project's data), and no plug-in named as missing."""
+    monkeypatch.setattr(cli, "missing_plugins", cannot_say)
+    assert cli.main(["show", str(real_project), "--check-plugins"]) == 1
+    out = capsys.readouterr().out
+    assert "plug-ins this Mac lists: not read (auval -l exited with 139)" in out
+    assert "this Mac does not list (" not in out and "cannot be read" not in out
+    assert out.splitlines()[-1].startswith("RESULT %s: " % real_project.stem)
+
+
+def test_show_in_json_says_too_when_it_cannot_say(real_project, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "missing_plugins", cannot_say)
+    assert cli.main(["show", str(real_project), "--check-plugins", "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["missing_plugins"] is None
+    assert payload["plugins_list_not_read"] == "auval -l exited with 139"

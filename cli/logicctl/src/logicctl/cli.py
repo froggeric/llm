@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import __version__, project as project_module, session, views
 from .notepad import NotePad
-from .project import Project, bar_text, missing_plugins, pan_text, read_project
+from .project import CannotSay, Project, bar_text, missing_plugins, pan_text, read_project
 
 EXIT_OK, EXIT_PARTLY, EXIT_NOTHING = 0, 1, 2
 NOT_A_PROJECT = "not a Logic project folder"
@@ -99,7 +99,7 @@ def _region_note(project: Project, track_name: str) -> str:
         len(regions), bar_text(regions[0].start_bar), seconds)
 
 
-def _warnings(project: Project, missing: list[str] | None) -> list[str]:
+def _warnings(project: Project, missing: list[str] | None, unsaid: str | None = None) -> list[str]:
     warnings = []
     if project.missing_files:
         warnings.append("%d audio file%s missing (%s)" % (
@@ -112,11 +112,13 @@ def _warnings(project: Project, missing: list[str] | None) -> list[str]:
     if missing:
         warnings.append("%d plug-in%s this Mac does not list (%s); that list can be incomplete" % (
             len(missing), "" if len(missing) == 1 else "s", ", ".join(missing)))
+    if unsaid:                       # the list of this Mac's Audio Units could not be read
+        warnings.append("plug-ins this Mac lists: not read (%s)" % unsaid)
     return warnings
 
 
 def render_project(project: Project, missing: list[str] | None = None, *, regions: bool = False,
-                   markers: bool = False, note_pad: bool = False) -> list[str]:
+                   markers: bool = False, note_pad: bool = False, unsaid: str | None = None) -> list[str]:
     saved = project.saved.strftime("%Y-%m-%d %H:%M")
     rate = "%g kHz" % (project.sample_rate / 1000) if project.sample_rate else "sample rate unknown"
     lines = ["%s — %s, saved %s, %s" % (project.path.name, project.logic_version, saved, rate),
@@ -156,7 +158,7 @@ def render_project(project: Project, missing: list[str] | None = None, *, region
     lines.append("note pad: %s" % ("none" if pad is None else "%d lines, first %r" % (pad.line_count, pad.first)))
     if note_pad and pad is not None:
         lines.append(pad.text.rstrip("\n"))
-    warnings = _warnings(project, missing)
+    warnings = _warnings(project, missing, unsaid)
     lines.append("warnings: %s" % ("; ".join(warnings) if warnings else "none"))
     lines.append("RESULT %s: %d audio tracks, %d track%s not handled, %d warning%s" % (
         project.name, len(project.tracks), len(project.others),
@@ -172,8 +174,9 @@ def _track_payload(track) -> dict:
                         for plug in track.plugins]}
 
 
-def project_payload(project: Project, missing: list[str] | None = None) -> dict:
-    """The same information as `render_project`, all of it whatever flags were given."""
+def project_payload(project: Project, missing: list[str] | None = None, unsaid: str | None = None) -> dict:
+    """The same information as `render_project`, all of it whatever flags were given. `unsaid`: why
+    the list of this Mac's Audio Units could not be read (`missing` is None then)."""
     stereo = project.stereo_out
     return {"command": "show", "logicctl": __version__, "path": str(project.path), "name": project.name,
             "logic_version": project.logic_version, "sample_rate": project.sample_rate,
@@ -189,7 +192,7 @@ def project_payload(project: Project, missing: list[str] | None = None) -> dict:
             "markers": [{"name": marker.name, "bar": marker.bar} for marker in project.markers],
             "note_pad": None if project.note_pad is None else project.note_pad.text,
             "missing_files": project.missing_files, "third_party_slots": project.third_party_slots,
-            "missing_plugins": missing}
+            "missing_plugins": missing, "plugins_list_not_read": unsaid}
 
 
 def cmd_show(args) -> int:
@@ -199,14 +202,20 @@ def cmd_show(args) -> int:
                      {"error": NOT_A_PROJECT}, args.json, EXIT_NOTHING)
     try:
         found = read_project(path)
-        missing = missing_plugins(path) if args.check_plugins else None
     except Exception as e:                      # noqa: BLE001 - nothing to recover: say what was found
-        detail = "%s: %s" % (type(e).__name__, str(e)[:160])
+        detail = _why(e)
         return _emit(["RESULT %s: %s (%s)" % (path.stem, UNREADABLE, detail)],
                      {"error": UNREADABLE, "detail": detail}, args.json, EXIT_NOTHING)
+    missing = unsaid = None
+    if args.check_plugins:
+        try:
+            missing = missing_plugins(path)
+        except CannotSay as e:                  # the project is read; only this Mac's list is not
+            unsaid = str(e)
     lines = render_project(found, missing, regions=args.regions, markers=args.markers,
-                           note_pad=args.note_pad)
-    return _emit(lines, project_payload(found, missing), args.json, EXIT_OK)
+                           note_pad=args.note_pad, unsaid=unsaid)
+    code = EXIT_PARTLY if unsaid else EXIT_OK
+    return _emit(lines, project_payload(found, missing, unsaid), args.json, code)
 
 
 # ---- look ----
@@ -426,7 +435,8 @@ def parser() -> argparse.ArgumentParser:
     one.add_argument("--markers", action="store_true", help="list every marker")
     one.add_argument("--note-pad", action="store_true", help="print the note pad in full")
     one.add_argument("--check-plugins", action="store_true",
-                     help="also name the plug-ins this Mac does not list (slow the first time)")
+                     help="also name the plug-ins this Mac does not list (reads the system's Audio Unit "
+                          "list with auval -l)")
     one.add_argument("--json", action="store_true", help="one JSON object with everything")
     one.set_defaults(func=cmd_show)
     one = sub.add_parser("look", help="what Logic shows for a project: opens it in Logic, closes it")
