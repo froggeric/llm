@@ -1,0 +1,268 @@
+"""Logic as it is, and a project opened and closed under the safety rules of the design."""
+from __future__ import annotations
+
+import hashlib
+import os
+import subprocess
+import threading
+import time
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import ax
+
+START_SCREENS = ("Logic Pro", "Choose a Project")     # what Logic shows with no project open
+
+DOCUMENTS = (
+    "set AppleScript's text item delimiters to linefeed\n"
+    'tell application id "com.apple.logic10"\n'
+    'set out to ""\n'
+    'repeat with d in documents\n'
+    'set p to ""\n'
+    'try\n'
+    'set p to path of d as text\n'
+    'end try\n'
+    'set m to false\n'
+    'try\n'
+    'set m to modified of d as text\n'
+    'end try\n'
+    'set out to out & p & tab & m & linefeed\n'
+    'end repeat\n'
+    'return out\n'
+    'end tell\n')
+
+
+@dataclass
+class Status:
+    running: bool
+    documents: list[tuple[str, bool]] = field(default_factory=list)    # (path, unsaved changes)
+    question: str | None = None         # a window of Logic's that is no project's
+    screen_locked: bool = False
+    accessibility: bool = False
+    error: str | None = None            # Logic runs but does not answer
+
+
+def open_documents() -> tuple[list[tuple[str, bool]], str | None]:
+    """What Logic lists as open, and an error when it did not answer (None when it did)."""
+    if ax.pid_of("Logic Pro") is None:
+        return [], None
+    rc, out, err = ax.apple(DOCUMENTS)
+    if rc:
+        return [], (err or "Logic did not answer").strip()[:160]
+    documents = []
+    for line in out.splitlines():
+        if "\t" in line:
+            path, changed = line.split("\t", 1)
+            documents.append((path, changed.strip() == "true"))
+    return documents, None
+
+
+def one_text(form: str) -> str:
+    """One Unicode form for a name: macOS hands a path back in another form than it was given
+    (a decomposed one for accented and Greek letters)."""
+    return unicodedata.normalize("NFC", form or "")
+
+
+def same_path(one, other) -> bool:
+    """Whether two paths name one project: symbolic links resolved, and one Unicode form."""
+    return one_text(os.path.realpath(one)) == one_text(os.path.realpath(other))
+
+
+def project_window(logic, name: str):
+    """The window of project <name>: its title is "<name> - <what is shown>"."""
+    name = one_text(name)
+    for window in logic.windows():
+        title = one_text(window.title)
+        if title == name or title.startswith(name + " - "):
+            return window
+    return None
+
+
+def question(logic, names: list[str]) -> str | None:
+    """The first window that is neither a project's, a help tag nor the start screen: its title
+    and its words."""
+    for window in logic.windows():
+        title = one_text(window.title)
+        if window.get("AXRole") == "AXHelpTag":
+            continue
+        if any(title == one_text(name) or title.startswith(one_text(name) + " - ") for name in names):
+            continue
+        if not names and title in START_SCREENS:
+            continue
+        words = " ".join(logic.texts(window)).strip()
+        return (title + ": " if title else "") + (words or "no text")
+    return None
+
+
+def status() -> Status:
+    """Logic as it is. Logic is never launched for this, and nothing is opened."""
+    locked = ax.screen_locked()
+    if ax.pid_of("Logic Pro") is None:
+        return Status(running=False, screen_locked=locked)
+    documents, error = open_documents()
+    state = Status(running=True, documents=documents, error=error, screen_locked=locked)
+    try:
+        logic = ax.Logic()
+    except ax.LogicError as e:
+        state.error = state.error or str(e)
+        return state
+    state.accessibility = bool(ax._is_trusted())
+    names = [one_text(os.path.splitext(os.path.basename(path))[0]) for path, _changed in documents if path]
+    state.question = question(logic, names)
+    return state
+
+
+def summary(state: Status) -> str:
+    """The RESULT line of `status`, without the word RESULT."""
+    if state.error:
+        return "cannot tell what Logic has open: %s" % state.error
+    if not state.running:
+        return "Logic is not running"
+    if state.question and not state.documents:
+        return "Logic is running with a question on screen and no project it will name"
+    unsaved = sum(1 for _path, changed in state.documents if changed)
+    return "Logic running, %d project%s open, %d with unsaved changes" % (
+        len(state.documents), "" if len(state.documents) == 1 else "s", unsaved)
+
+
+def open_state(path) -> str:
+    """'open', 'closed' or 'unknown': whether Logic has this project open."""
+    documents, error = open_documents()
+    if error:
+        return "unknown"
+    return "open" if any(p and same_path(p, path) for p, _changed in documents) else "closed"
+
+
+def refusals(state: Status) -> list[str]:
+    """Why no command may touch Logic now; empty when one may."""
+    reasons = []
+    if state.error:
+        reasons.append("Logic is running but does not answer (%s)" % state.error)
+    if state.screen_locked:
+        reasons.append("the screen is locked")
+    if state.running and not state.accessibility:
+        reasons.append("macOS does not let this app use accessibility")
+    if state.question:
+        reasons.append("Logic has a window of its own on screen (%s)" % state.question[:160])
+    for path, changed in state.documents:
+        if changed:
+            reasons.append("Logic has %s open with unsaved changes" % (path or "a project never saved"))
+    return reasons
+
+
+def connect():
+    """Logic through accessibility; launched when it is not running."""
+    starting = ax.pid_of("Logic Pro") is None
+    if starting:
+        subprocess.run(["open", "-g", "-a", "Logic Pro"], check=True)
+    return ax.Logic(wait=90 if starting else 0)
+
+
+def _buttons(window):
+    return ax.find_all(window, role="AXButton")
+
+
+def save_prompt(logic):
+    """Logic's "Do you want to save the changes made to the document …?" window, when it is up."""
+    for window in logic.windows():
+        if window.title and window.description != "alert":
+            continue                        # the prompt is an untitled alert window
+        if {"Save", "Cancel"} <= {button.title for button in _buttons(window)}:
+            return window
+    return None
+
+
+def _answer_save_prompt(logic, start: str) -> bool:
+    """Press the prompt's button whose title starts with <start> ("Don" or "Cancel"), if it is up."""
+    prompt = save_prompt(logic)
+    if prompt is None:
+        return False
+    for button in _buttons(prompt):
+        if button.title.startswith(start):
+            button.perform("AXPress")
+            return True
+    return False
+
+
+def others_open(logic, path) -> list[str]:
+    """The projects, other than this one, that Logic has open without changes and that are files.
+    Logic's empty "Untitled" project is no file: not put back."""
+    return [p for p, changed in logic.documents()
+            if not changed and p and not same_path(p, path) and os.path.isfile(p)]
+
+
+def open_project(logic, path) -> str:
+    """Open a project in Logic and wait for its window. Returns the project's name.
+
+    A question that is already on screen is left alone (the caller must have checked). One that
+    Logic asks while opening, about another project, gets Cancel: things stay as they are."""
+    path = os.path.abspath(path)
+    name = one_text(os.path.basename(path)[: -len(".logicx")])
+    subprocess.run(["open", "-a", "Logic Pro", path], check=True)
+
+    def shown():
+        if save_prompt(logic) is not None:
+            _answer_save_prompt(logic, "Cancel")
+            raise ax.LogicError("Logic asks whether to save another project: answer it, then rerun")
+        if any(p and same_path(p, path) for p, _changed in logic.documents()):
+            return project_window(logic, name)
+        return None
+
+    ax.wait_for(shown, "Logic to open %s" % name, 120)
+    time.sleep(1.5)                        # Logic finishes laying the project out after its window
+    return name
+
+
+def close_without_saving(logic, path) -> None:
+    """Close the project without saving. A project Logic counts as changed gets a "save?" prompt;
+    its "Don't Save" is pressed from here, for that one project."""
+    number = next((i for i, (p, _changed) in enumerate(logic.documents(), 1)
+                   if p and same_path(p, path)), None)
+    if number is None:
+        return
+
+    def ask_logic():
+        ax.apple('tell application id "com.apple.logic10" to close document %d saving no' % number,
+                 seconds=20)
+
+    thread = threading.Thread(target=ask_logic, daemon=True)
+    thread.start()
+    deadline = time.time() + 30
+    while thread.is_alive() and time.time() < deadline:
+        _answer_save_prompt(logic, "Don")
+        time.sleep(0.3)
+    thread.join(35)
+    ax.wait_for(lambda: open_state(path) != "open" or None, "the project to close", 30)
+
+
+def bundle_digest(path) -> str:
+    """A digest of every file of a bundle: the same before and after means nothing was written."""
+    digest = hashlib.sha256()
+    for file in sorted(Path(path).rglob("*")):
+        if file.is_file():
+            digest.update(str(file.relative_to(path)).encode())
+            with open(file, "rb") as handle:
+                digest.update(hashlib.file_digest(handle, "sha256").digest())
+    return digest.hexdigest()
+
+
+def frontmost() -> str | None:
+    rc, out, _err = ax.apple('tell application "System Events" to get name of '
+                             'first process whose frontmost is true')
+    return out.strip() if rc == 0 and out.strip() else None
+
+
+def put_back(app: str | None) -> None:
+    """The app that was in front before Logic was taken over, back in front."""
+    if app and app != "Logic Pro":
+        ax.apple('tell application "System Events" to set frontmost of '
+                 '(first process whose name is %s) to true' % repr(app))
+
+
+def reopen(paths: list[str]) -> None:
+    """Open again, in the background, the projects that were open before ours replaced them."""
+    for path in paths:
+        if os.path.isfile(path):
+            subprocess.run(["open", "-g", "-a", "Logic Pro", path], check=False,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

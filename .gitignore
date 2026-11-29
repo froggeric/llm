@@ -48,3 +48,6 @@ Thumbs.db
 # benchmark/vlm Python artifacts
 benchmark/vlm/**/__pycache__/
 benchmark/vlm/benchmark-results/logs/
+
+# Python caches
+__pycache__/
