@@ -42,8 +42,8 @@ cli/logicctl/
     session.py           Logic as it is: running, open, asking, locked, allowed
     ax.py                the accessibility core
     views.py             what Logic shows
-  tests/
-  fixtures/              a small project the tests read
+  tests/                 the tests
+    fixtures/            tiny.logicx: a small project the tests read
 claude/skills/logic/
   SKILL.md
 ```
@@ -90,7 +90,7 @@ These hold for every step. Each is enforced in the code, and the skill restates 
 |---|---|---|
 | S1 | A project is edited on disk only while Logic does not have it open, nor its backup. If Logic cannot be asked, nothing is written. | `session.py` asks Logic for its open documents before any write (from step 2 on). Step 1 has no write. |
 | S2 | Nothing of the user's is ever clicked. | Before a command touches Logic, a question already on screen makes it refuse, and so does any open project with unsaved changes. |
-| S3 | A window the tool did not open stops the tool. | While the tool works, any window other than the project's, Logic's progress window (titled "Logic Pro") and a help tag (the tooltip that follows the pointer, which Logic lists among its windows) makes it stop and leave everything as it is: its own project is closed without saving, a question that the tool's own action raised gets the answer that changes nothing, and the `RESULT` line names the window. |
+| S3 | A window the tool did not open stops the tool. | While the tool works, any window other than the project's, Logic's progress window (titled "Logic Pro") and a help tag (the tooltip that follows the pointer, which Logic lists among its windows) makes it stop and leave everything as it is: nothing is pressed in that window, its own project is closed without saving, and the `RESULT` line names the window. Any other window of Logic's that the tool did not open is left as it is, named, and stops the run. One window is answered: while the tool's project is being opened, a "save?" prompt that Logic asks about another project gets Cancel, which changes nothing, and the run then stops and says so. A window the tool itself opened and could not close stops the tool too, named as the tool's own. |
 | S4 | The tool closes only the project it opened, and saves nothing unless saving is the job. | A project that was open before the command stays open. Other projects that were open are opened again afterwards. Closing without saving answers the "save?" prompt with "Don't Save", for that one project. |
 | S5 | No write without a way back. | The project as it was is kept as `<name>.logicx.old`, a clone that costs no space, the first time the tool writes it; an existing one is never replaced. A change is staged beside the project, compared with the original, and swapped in only when the comparison passes. (From step 2 on.) |
 | S6 | Every change has a dry run that says exactly what would happen. | `--dry-run` on every command that writes. (From step 2 on.) |
@@ -115,9 +115,20 @@ accessibility: allowed
 RESULT Logic running, 1 project open, 1 with unsaved changes
 ```
 
-- Logic not running: `Logic: not running`, `RESULT Logic is not running`, exit 0.
-- Logic running but not answering (macOS has not allowed control of it):
-  `RESULT cannot tell what Logic has open: <reason>`, exit 2.
+- Logic not running:
+
+  ```
+  Logic: not running
+  screen: unlocked
+  accessibility: allowed
+  RESULT Logic is not running
+  ```
+
+  exit 0. Accessibility is read without Logic (`AXIsProcessTrusted`), so its line is printed
+  whether or not Logic runs; `look` refuses, before it launches Logic, when it is not allowed.
+- Logic running but not answering (macOS has not allowed control of it, or a call that hangs):
+  a line that could not be read says so (`question on screen: not read (<reason>)`), and the last
+  line is `RESULT cannot tell what Logic has open: <reason>`, exit 2.
 - With a question on screen, Logic reports no documents. The `question` line quotes the question
   and the `RESULT` line counts it.
 
@@ -141,9 +152,10 @@ RESULT aquarium: 8 audio tracks, 2 tracks not handled, 2 warnings
 
 What it reads, and where from:
 
-- **Tracks and their channels**: name, channel, fader, pan, mute and solo, output, sends.
-- **Plug-ins**: every slot of each channel, in order. A native one by name. Another by its Audio
-  Unit name when this Mac lists it, else by its manufacturer and component code. A side-chain
+- **Tracks and their channels**: name, channel, fader, pan, mute and solo, output. Sends are not
+  read yet.
+- **Plug-ins**: every slot of each channel, in order. A native one by name. A third-party one by
+  its manufacturer and component code (`WsFy/Tk25`): its Audio Unit name is not read. A side-chain
   input is named.
 - **Tempo, time signature, key**: the tempo at bar 1, and how many tempo events the project has
   (more than one makes it a tempo map).
@@ -153,7 +165,8 @@ What it reads, and where from:
   accented and Greek letters) names the same project.
 - **Warnings**: audio files the regions point to that are not there; third-party plug-in slots,
   listed by code (`--check-plugins` names the ones this Mac does not list, with a caveat when the
-  system's Audio Unit list could not be read); an alternative saved by an earlier Logic.
+  system's Audio Unit list could not be read). A warning about an alternative saved by an earlier
+  Logic is not built.
 
 Flags: `--regions` lists every audio region, `--markers` every marker, `--note-pad` prints the
 note pad. `--json` holds all of it whatever the flags.
@@ -174,23 +187,43 @@ closed without saving; the bundle is unchanged
 RESULT aquarium: read in Logic; nothing is open
 ```
 
-- Flags: `--note-pad` prints the note pad. `--json` holds all of it.
+- Flags: `--note-pad` prints the note pad. `--json` holds all of it; its `still_open` is `null`
+  when Logic does not say.
 - Logic is launched when it is not running; the first line says so.
 - A project that was open before, without changes, stays open: `left open: it was open before`,
-  then `RESULT aquarium: read in Logic; it is still open, as it was`.
+  then `RESULT aquarium: read in Logic; it is still open, as it was`. The other projects that were
+  open are opened again afterwards.
 - Every file of the bundle is compared before and after: the line before `RESULT` ends with
   `; the bundle is unchanged` only when they are the same.
 - The line before `RESULT` says what became of the project, and only what Logic said:
-  `closed without saving`, `left open: it was open before`, `it may still be open in Logic (close
+  `closed without saving` (only when the tool closed it and Logic says it is closed),
+  `nothing was opened`, `left open: it was open before`, `it may still be open in Logic (close
   it with "Don't Save")`, or `Logic does not say whether the project is still open`.
 - A reading Logic does not answer in time is `not read (…)` and the others are still printed: exit
   1, and 2 when no reading was made (`RESULT …: nothing was read`).
+- A reading that cannot find what it reads is `not read (…)` too, and nothing is invented:
+  `chords: none` only of a Chord track that is shown and empty, otherwise
+  `not read (LogicError: the Chord track is not shown)`; likewise `the cycle area is not shown`
+  and `the tempo is not shown`.
+- A menu is pressed only while the project's own window is the window in front in Logic, since a
+  menu acts on whichever window is in front. Otherwise nothing is pressed, and the reading is
+  `not read (… nothing was pressed)`.
+- The Mastering Assistant is read in the window that `Mix › Mastering Assistant…` opens, as soon
+  as it is there. When that window does not show whether the plug-in is on (`Reanalyze` disabled
+  and its control without a value: off, or still analysing), the window is closed and opened once
+  more; when it shows nothing then either, the line is
+  `mastering assistant: not read (LogicError: the on/off is not shown: …)`.
 - A window the tool did not open stops the readings (`stopped: …`), except the windows of the
-  projects that were open before the run and Logic's start screens. A Mixer window of the project
+  projects that were open before the run and Logic's start screens. A window the tool itself
+  opened and could not close stops them too, named as the tool's own. A Mixer window of the project
   that is open before is read where it is; otherwise the tool opens one and closes it.
+- A run that dies before its own last line, or is stopped with Ctrl-C (exit 130), ends with one
+  line as well: `RESULT aquarium: not done (<why>); it may still be open in Logic (close it with
+  "Don't Save")`, or with `; nothing was opened` when `look` had not touched Logic. With `--json`
+  it is one object.
 - It refuses (exit 2), with the reason in the `RESULT` line, when a question is on screen, when a
   project is open with unsaved changes, when the screen is locked, when macOS does not allow
-  accessibility, or when the folder is not a project.
+  accessibility (before Logic is launched), or when the folder is not a project.
 - It needs Logic in English: menus and buttons are found by their titles.
 
 ### 4.4 What step 1 leaves out
@@ -200,19 +233,26 @@ RESULT aquarium: read in Logic; nothing is open
 
 ## 5. Testing
 
-- **Offline, always run.** `pytest` reads a small project in `fixtures/`, and pieces of project
-  data built in the test: the note pad record, the track listing, the text and JSON output of
-  `show`, the `RESULT` line and the exit codes. The fixture, `fixtures/tiny.logicx`, is made by
-  hand in Logic once, since Logic 13 cannot make a project from a script: two audio tracks with
-  a second of sine wave each (the README's Testing section has the steps). A test that needs a
+- **Offline, always run.** `pytest` reads a small project in `tests/fixtures/`, and pieces of
+  project data built in the test: the note pad record, the track listing, the text and JSON output
+  of `show`, the `RESULT` line and the exit codes. The fixture, `tests/fixtures/tiny.logicx`, is
+  made by hand in Logic once, since Logic 13 cannot make a project from a script: two audio tracks
+  with a second of sine wave each (the README's Testing section has the steps). A test that needs a
   real project takes it, or else one named by `LOGICTOOL_TEST_PROJECT`; without either it is
-  skipped.
+  skipped. No offline test opens Logic or asks it anything: the calls that would are replaced,
+  and the code around them runs as it is.
 - **In Logic, opt-in.** `LOGICTOOL_LIVE=1` runs `status` and `look` for real. They take Logic
-  over, so they run only when the user says Logic is free.
+  over, so they run only when the user says Logic is free. `look` is run on a copy of the project,
+  never on an original.
 
 ## 6. To find out when Logic is free
 
 - How `look` behaves on a project without regions, with very many tracks, or in full-screen view.
+- What Logic 13 shows when a project with a missing audio file is opened. It has not been
+  recorded: a window of Logic's there stops `look` under S3 and is named in `stopped: …`; which
+  window it is has to be seen in Logic.
+- Whether `AXMainWindow`, which `look` reads before it presses a menu, names the project's window
+  as expected while another app is in front.
 - For step 3: the controls of the Mastering Assistant window, among them the character.
 - For step 5, found on 2026-11-29: Logic Pro 13.0's scripting has no bounce command (its dictionary
   holds the thirteen commands of the standard suite and nothing else). The Bounce dialog
