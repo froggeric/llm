@@ -124,7 +124,7 @@ def test_look_refuses_before_touching_logic(real_project, monkeypatch, capsys):
 
 
 def stand_in_for_logic(monkeypatch, was_open, missing=(), stopped=None, stranger=None, after=None, seen=None,
-                       documents=()):
+                       documents=(), notes=()):
     """Logic, replaced: every call into it is recorded in the list that comes back. `stopped`: why
     the reading stops; `stranger`: what the check after the close answers (None: no window);
     `after`: what Logic answers of the project once the run is over (by default: as it was);
@@ -166,6 +166,7 @@ def stand_in_for_logic(monkeypatch, was_open, missing=(), stopped=None, stranger
         looked = views.Looked(["C major"], "C major", 100.0, "cycle off", told, None, {"Bass": -10.0})
         looked.made = [what for what in EVERY_READING if what not in failed
                        and not (what == "Mastering Assistant" and not assistant)]
+        looked.notes = list(notes)                           # what the reading had to leave, as the real one says it
         return looked, list(missing), stopped
 
     monkeypatch.setattr(views, "look", look)
@@ -802,6 +803,22 @@ def test_the_bundle_is_said_to_be_unchanged_only_when_it_was_compared(monkeypatc
     assert capsys.readouterr().out.splitlines()[-2:] == [
         "closed without saving; the bundle was not compared (OSError: Permission denied)",
         "RESULT Song: read in Logic; nothing is open"]
+
+
+# ---- the Mixer shown in the project's own window: left there, and said ----
+
+MIXER_LEFT = "the Mixer is shown in the project's window, and was left there"
+
+
+def test_look_says_that_the_mixer_was_left_shown_in_the_project_s_window_and_exits_one(monkeypatch, capsys, tmp_path):
+    """A Mac that shows the Mixer inside the project's window: the tool presses nothing there. The
+    volumes are read, a line says what was left, the last line says it too, and the exit is 1."""
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    stand_in_for_logic(monkeypatch, was_open=True, notes=[MIXER_LEFT])
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 1
+    assert capsys.readouterr().out.splitlines()[-3:] == [
+        MIXER_LEFT, "left open: it was open before", "RESULT Song: read in Logic; %s; %s" % (AS_IT_WAS, MIXER_LEFT)]
 
 
 # ---- show --check-plugins: what this Mac lists, or that it cannot be said ----

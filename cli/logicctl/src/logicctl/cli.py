@@ -308,6 +308,7 @@ def render_look(name: str, looked: views.Looked, missing: list[str], *, ending: 
     failed = _failed(missing, "volumes")
     lines.append("volumes as Logic shows them: %s" % (
         failed or ", ".join("%s %s dB" % (who, _level(db)) for who, db in looked.volumes.items())))
+    lines += list(looked.notes)                # what a reading had to leave as it found it
     for why in (stopped, stopped_after):
         if why:
             lines.append("stopped: %s" % why)
@@ -318,6 +319,7 @@ def render_look(name: str, looked: views.Looked, missing: list[str], *, ending: 
     tail = "; not read: " + ", ".join(m[4:].split(" not read")[0] for m in missing) if missing else ""
     if not_done:
         tail += "; not done: " + ", ".join(what for what, _why in not_done)
+    tail += "".join("; %s" % note for note in looked.notes)
     lines.append("RESULT %s: %s; %s%s" % (name, _read_or_stopped(stopped, stopped_after, made), state, tail))
     return lines
 
@@ -337,7 +339,7 @@ def _look_payload(path: Path, looked: views.Looked, missing: list[str], still_op
             "locators": looked.locators, "mastering_assistant": looked.mastering_assistant,
             "note_pad": looked.note_pad or None, "volumes": looked.volumes, "not_read": missing,
             "still_open": still_open, "bundle_unchanged": unchanged, "stopped": stopped or stopped_after,
-            "result": result,
+            "result": result, "left": list(looked.notes),
             "not_done": [{"what": what, "why": why} for what, why in not_done]}
 
 
@@ -455,7 +457,8 @@ def _look(args, path: Path, name: str, found: Project, names: list[str], was_ope
     lines = render_look(name, looked, missing, ending=(left, state), made=made, stopped=stopped,
                         stopped_after=stopped_after, not_done=not_done, note_pad=args.note_pad)
     code = (EXIT_NOTHING if not made else                  # no reading was made: the tool did nothing
-            EXIT_PARTLY if missing or stopped or stopped_after or not_done or unchanged is not True
+            EXIT_PARTLY if missing or stopped or stopped_after or not_done or looked.notes
+            or unchanged is not True
             or state != (AS_IT_WAS if was_open else "nothing is open") else EXIT_OK)
     return _emit(lines,
                  _look_payload(path, looked, missing, still_open, unchanged, stopped, stopped_after, state,

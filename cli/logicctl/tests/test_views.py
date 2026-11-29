@@ -1,17 +1,26 @@
 """The views' pure parts, on stand-ins for Logic's interface (no Logic needed)."""
 import unicodedata
 
+import pytest
+
 from logicctl import ax, session, views
+
+# Where Logic 13.0 puts the two windows of a project (this Mac): Window › Open Mixer opens a
+# window of its own, in another place and of another size than the project's window.
+PROJECT_WINDOW = ((72, 31), (1658, 1409))
+MIXER_WINDOW = ((92, 51), (1024, 644))
 
 
 class El:
     def __init__(self, role, description="", title="", value=None, *kids):
         self.role = role
         self._description, self._title, self._value, self._kids = description, title, value, kids
+        self.subrole, self.at, self.size = None, None, None     # as get() hands them out
 
     def get(self, name, default=None):
         values = {"AXRole": self.role, "AXValue": self._value, "AXDescription": self._description,
-                  "AXTitle": self._title}
+                  "AXTitle": self._title, "AXSubrole": self.subrole, "AXPosition": self.at,
+                  "AXSize": self.size}
         return values[name] if name in values else default
 
     def attr(self, name):
@@ -60,20 +69,25 @@ def test_no_mixer_yet_is_none_and_an_empty_mixer_is_empty():
     assert views.mixer_volumes(FakeLogic(El("AXWindow", title="Song - Mixer: Tracks")), "Song") == {}
 
 
-def a_mixer(title, *channels, close=None):
+def a_mixer(title, *channels, close=None, place=MIXER_WINDOW):
     """A Mixer window: for each channel its name, then the volume that follows it; and, given
-    `close`, a close button that calls it when pressed."""
+    `close`, the close button as Logic shows it: a direct child of the window, an AXButton whose
+    subrole is AXCloseButton, with an empty description and an empty title. Pressed, it calls
+    `close`. `place`: the window's position and size."""
     kids = [El("AXGroup", "", "", None, El("AXTextField", "name", "", who),
                El("AXTextField", "volume", "volume, %s dB" % db)) for who, db in channels]
-    return El("AXWindow", "", title, None, *(kids + [Button("close", close)] if close else kids))
+    button = Button("", close, subrole="AXCloseButton") if close else None
+    window = El("AXWindow", "", title, None, *(kids + [button] if button else kids))
+    window.at, window.size = place
+    return window
 
 
 class Button(El):
     """A button that does something when pressed."""
 
-    def __init__(self, description, pressed):
+    def __init__(self, description, pressed, subrole=None):
         super().__init__("AXButton", description)
-        self.do = pressed
+        self.do, self.subrole = pressed, subrole
 
     def perform(self, action):
         self.do()
@@ -144,7 +158,7 @@ def readings(*answers):
     taken = []
 
     def take(what, answer):
-        def read(logic, name, labels=None):
+        def read(logic, name, labels=None, notes=None):
             taken.append(what)
             if isinstance(answer, Exception):
                 raise answer
@@ -260,36 +274,107 @@ def test_only_the_readings_that_were_made_are_said_to_be_made(monkeypatch):
 # ---- what is left in a project that was open before (S4) ----
 
 class MixerLogic(FakeLogic):
-    """Logic with a Mixer window: Window>Open Mixer shows it when it is not there, and pressing
-    its close button hides it again."""
+    """Logic with a project, as the facts of Logic 13.0 have it: Window>Open Mixer opens a window
+    of its own, "<name> - Mixer: Tracks", in another place and of another size than the project's
+    window; pressing its close button closes that window only. Clicking the menu again opens a
+    second Mixer window: it is not a toggle. `read_outs` False: the read-outs never come."""
 
-    def __init__(self, mixer=None):
+    def __init__(self, mixer=None, mixer_place=MIXER_WINDOW, read_outs=True):
         super().__init__()
-        self.shown, self.pressed = ([] if mixer is None else [mixer]), []
+        self.project = El("AXWindow", "", "Song - Tracks")
+        self.project.at, self.project.size = PROJECT_WINDOW
+        self.shown, self.pressed, self.closed = ([] if mixer is None else [mixer]), [], []
+        self.mixer_place, self.read_outs = mixer_place, read_outs
 
     def windows(self):
+        return [self.project, *self.shown]              # the project's window, then what is shown beside it
+
+    def mixers(self):
+        """The Mixer windows Logic lists, besides the project's window."""
         return list(self.shown)
 
     def click_menu(self, path):
         self.pressed.append(path)
-        if path == views.MIXER_MENU and not self.shown:
-            self.shown.append(a_mixer("Song - Mixer: Tracks", ("Bass", "-10.0"), close=self.shown.clear))
+        if path == views.MIXER_MENU:
+            channels = (("Bass", "-10.0"),) if self.read_outs else ()
+
+            def close():                                    # what the Mixer's own close button does
+                self.closed.append("Mixer")
+                self.shown.remove(window)
+
+            window = a_mixer("Song - Mixer: Tracks", *channels, close=close, place=self.mixer_place)
+            self.shown.append(window)
 
 
 def test_the_mixer_window_the_tool_opened_is_closed_again():
     """The Mixer would stay in a project that was open before: the window the tool opened is
-    closed once the volumes are read."""
+    closed once the volumes are read, by its own close button, and the menu is clicked once."""
     logic = MixerLogic()
     assert views.volumes(logic, "Song", ["Bass"]) == {"Bass": -10.0}
-    assert (logic.pressed, logic.windows()) == ([views.MIXER_MENU], [])
+    assert (logic.pressed, logic.closed, logic.mixers()) == ([views.MIXER_MENU], ["Mixer"], [])
 
 
-def test_a_mixer_window_that_was_open_already_is_left_alone():
-    """Only the tool's own window is closed: one the user had open stays, and nothing in it is pressed."""
-    mixer = a_mixer("Song - Mixer: Tracks", ("Bass", "-10.0"))
+def test_the_mixer_window_the_tool_opened_is_closed_though_the_read_outs_never_come(monkeypatch):
+    """The close is in a `finally`. And the menu is not clicked a second time, waiting for them:
+    that would open a second Mixer window."""
+    monkeypatch.setattr(ax, "time", Clock())
+    logic = MixerLogic(read_outs=False)
+    with pytest.raises(ax.LogicError, match="gave up waiting for the mixer's volume read-outs"):
+        views.volumes(logic, "Song", ["Bass"])
+    assert (logic.pressed, logic.closed, logic.mixers()) == ([views.MIXER_MENU], ["Mixer"], [])
+
+
+def test_a_mixer_window_that_was_open_already_is_read_where_it_is():
+    """The menu is not clicked, and nothing in that window is pressed: it is left as it is."""
+    presses = []
+    mixer = a_mixer("Song - Mixer: Tracks", ("Bass", "-10.0"), close=lambda: presses.append("close"))
     logic = MixerLogic(mixer)
     assert views.volumes(logic, "Song", ["Bass"]) == {"Bass": -10.0}
-    assert (logic.pressed, logic.windows()) == ([views.MIXER_MENU], [mixer])
+    assert (logic.pressed, logic.mixers(), presses) == ([], [mixer], [])
+
+
+def test_the_close_button_is_the_window_s_own_direct_child_with_the_subrole():
+    """As Logic shows it in the Mixer window: an AXButton whose subrole is AXCloseButton, with an
+    empty description and an empty title. A button described "close…" deeper in the window comes
+    second: so the Mastering Assistant window's is found, as before."""
+    own = Button("", None, subrole="AXCloseButton")
+    deeper = Button("close", None)
+    assert views.close_button(El("AXWindow", "", "Mastering Assistant", None, own,
+                                 El("AXGroup", "", "", None, deeper))) is own
+    assert views.close_button(El("AXWindow", "", "Mastering Assistant", None,
+                                 El("AXGroup", "", "", None, deeper))) is deeper
+
+
+def test_a_window_without_a_close_button_is_left_open_and_a_logic_error_names_it():
+    window = a_mixer("Song - Mixer: Tracks", ("Bass", "-10.0"))
+    logic = MixerLogic(window)
+    with pytest.raises(ax.LogicError, match="Song - Mixer: Tracks"):
+        views.close_window(logic, window)
+    assert logic.mixers() == [window]
+
+
+MIXER_LEFT = "the Mixer is shown in the project's window, and was left there"
+
+
+def test_nothing_is_pressed_when_the_mixer_is_shown_in_the_project_s_own_window():
+    """A Mac that shows the Mixer inside the project's window: the window titled "<name> - Mixer…"
+    has the project window's own place and size, so it is not a window of its own. The tool never
+    presses a close button there: the volumes are read, and what was left is said."""
+    logic = MixerLogic(mixer_place=PROJECT_WINDOW)
+    notes = []
+    assert views.volumes(logic, "Song", ["Bass"], notes=notes) == {"Bass": -10.0}
+    assert (logic.pressed, logic.closed, len(logic.mixers())) == ([views.MIXER_MENU], [], 1)
+    assert notes == [MIXER_LEFT]
+
+
+def test_look_keeps_what_the_volumes_reading_had_to_leave(monkeypatch):
+    def take(logic, name, labels=None, notes=None):
+        notes.append(MIXER_LEFT)
+        return {"Bass": -10.0}
+
+    monkeypatch.setattr(views, "READINGS", [("volumes", take, lambda looked, value: setattr(looked, "volumes", value))])
+    looked, missing, stopped = views.look(FakeLogic(), "Song", [])
+    assert (looked.volumes, looked.notes, missing, stopped) == ({"Bass": -10.0}, [MIXER_LEFT], [], None)
 
 
 def test_look_does_not_open_the_mastering_assistant_menu_when_the_project_has_none(monkeypatch):

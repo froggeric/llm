@@ -9,6 +9,7 @@ from .session import names_project, one_text, project_window, stranger
 
 NOTE_PADS_MENU = "View>Note Pads"
 MIXER_MENU = "Window>Open Mixer"
+MIXER_SHOWN_IN_PROJECT_WINDOW = "the Mixer is shown in the project's window, and was left there"
 
 
 def chord_count(names: list[str]) -> int:
@@ -49,9 +50,26 @@ def assistant_window(logic, name: str):
     return None
 
 
+def close_button(window):
+    """The window's close button: its direct child whose subrole is AXCloseButton (as Logic shows
+    it in the Mixer window: an AXButton with an empty description and an empty title), else a
+    button described "close…" anywhere in the window (the Mastering Assistant window). None when
+    the window has neither."""
+    for kid in ax.children(window):
+        if kid.get("AXRole") == "AXButton" and kid.get("AXSubrole") == "AXCloseButton":
+            return kid
+    return ax.find(window, role="AXButton", prefix="close")
+
+
 def close_window(logic, window) -> None:
+    """Close a window the tool opened, with that window's own close button (the callers see to it
+    that it is never the project's window). A window without a close button is left open, and a
+    LogicError names it."""
     title = window.title
-    ax.find(window, role="AXButton", prefix="close").perform("AXPress")
+    button = close_button(window)
+    if button is None:
+        raise ax.LogicError("the %s window has no close button: it was left open" % title)
+    button.perform("AXPress")
     ax.wait_for(lambda: all(w.title != title for w in logic.windows()) or None,
                 "the %s window to close" % title, 10)
 
@@ -122,20 +140,41 @@ def mixer_volumes(logic, name: str) -> dict[str, float | None] | None:
     return volumes
 
 
-def volumes(logic, name: str, labels: list[str]) -> dict[str, float | None]:
-    """Every channel's volume, as the Mixer shows it; waits until the named ones are there.
-    The Mixer window is closed again when the tool opened it: one that was open stays (S4)."""
-    opened = mixer_window(logic, name) is None
+def _read_outs(logic, name: str, labels: list[str]):
+    """The Mixer's read-outs once every named channel has one; None until then."""
+    found = mixer_volumes(logic, name)
+    return found if found and all(label in found for label in labels) else None
+
+
+def volumes(logic, name: str, labels: list[str],
+            notes: list | None = None) -> dict[str, float | None]:
+    """Every channel's volume, as the Mixer shows them; waits until the named ones are there.
+
+    A Mixer window of the project that is open before the tool does anything is read where it is:
+    the menu is not clicked, and the window is left as it is. Otherwise Window › Open Mixer is
+    clicked once (clicking it again would open a second Mixer window: it is not a toggle), and the
+    window that appears is the tool's: it is closed in a `finally`, also when the read-outs never
+    come.
+
+    The tool never presses a close button in the project's own window. The window titled
+    "<name> - Mixer: …" is a window of its own only when its position and size differ from those
+    of the project's window, taken before the click. When the Mixer is shown in the project's
+    window, nothing is pressed: the volumes are read, what was left is appended to `notes`, and
+    the exit of `look` is 1."""
+    if mixer_window(logic, name) is not None:
+        return ax.wait_for(lambda: _read_outs(logic, name, labels), "the mixer's volume read-outs", 25)
+    project = project_window(logic, name)
+    place = None if project is None else (project.get("AXPosition"), project.get("AXSize"))
     logic.click_menu(MIXER_MENU)
-
-    def read():
-        found = mixer_volumes(logic, name)
-        return found if found and all(label in found for label in labels) else None
-
-    found = ax.wait_for(read, "the mixer's volume read-outs", 25)
-    if opened:
-        close_window(logic, mixer_window(logic, name))
-    return found
+    try:
+        return ax.wait_for(lambda: _read_outs(logic, name, labels), "the mixer's volume read-outs", 25)
+    finally:
+        window = mixer_window(logic, name)
+        if window is not None:
+            if place is None or (window.get("AXPosition"), window.get("AXSize")) != place:
+                close_window(logic, window)
+            elif notes is not None:
+                notes.append(MIXER_SHOWN_IN_PROJECT_WINDOW)
 
 
 @dataclass
@@ -149,6 +188,8 @@ class Looked:
     volumes: dict[str, float | None] = field(default_factory=dict)
     made: list[str] = field(default_factory=list)     # the readings that were made, by name: an
     # answer ("none in this project") and a failed reading are none
+    notes: list[str] = field(default_factory=list)    # what a reading had to leave as it found it,
+    # each said in a line of `look`; the exit is 1 then
 
 
 READINGS = (
@@ -197,7 +238,8 @@ def look(logic, name: str, labels: list[str], names: list[str] = (),
             keep(looked, "none in this project")
         else:
             try:
-                keep(looked, take(logic, name, labels) if what == "volumes" else take(logic, name))
+                keep(looked, take(logic, name, labels, notes=looked.notes) if what == "volumes"
+                     else take(logic, name))
             except Exception as e:             # noqa: BLE001 - named below, with its type: the others go on
                 missing.append("the %s not read (%s: %s)" % (what, type(e).__name__, str(e)[:120]))
             else:
