@@ -176,6 +176,16 @@ def open_state(path) -> str:
     return "open" if any(p and same_path(p, path) for p, _changed in documents) else "closed"
 
 
+def document_state(path) -> str:
+    """'open' when Logic has this project open and counts it as it was saved, 'changed' when it
+    has it open with changes, 'closed', or 'unknown' when Logic does not say."""
+    documents, error = open_documents()
+    if error:
+        return "unknown"
+    return next(("changed" if modified else "open" for p, modified in documents if p and same_path(p, path)),
+                "closed")
+
+
 def refusals(state: Status) -> list[str]:
     """Why no command may touch Logic now; empty when one may."""
     reasons = []

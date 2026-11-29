@@ -2,6 +2,7 @@
 the one test of `look` that runs here stands in for Logic."""
 import datetime
 import json
+from dataclasses import replace
 from pathlib import Path
 
 from logicctl import cli, session, views
@@ -118,9 +119,11 @@ def test_look_refuses_before_touching_logic(real_project, monkeypatch, capsys):
                    "(Logic Pro: Save?))\n" % real_project.stem)
 
 
-def stand_in_for_logic(monkeypatch, was_open, missing=(), stopped=None, stranger=None):
+def stand_in_for_logic(monkeypatch, was_open, missing=(), stopped=None, stranger=None, after=None, seen=None):
     """Logic, replaced: every call into it is recorded in the list that comes back. `stopped`: why
-    the reading stops; `stranger`: what the check after the close answers (None: no window)."""
+    the reading stops; `stranger`: what the check after the close answers (None: no window);
+    `after`: what Logic answers of the project once the run is over (by default: as it was);
+    `seen`: gets what the reading is told about the Mastering Assistant."""
     calls = []
     monkeypatch.setattr(session, "status", lambda: session.Status(running=True, accessibility=True))
     monkeypatch.setattr(session, "bundle_digest", lambda path: "same")
@@ -132,14 +135,24 @@ def stand_in_for_logic(monkeypatch, was_open, missing=(), stopped=None, stranger
     monkeypatch.setattr(session, "reopen", lambda paths: calls.append(("reopened", paths)))
     monkeypatch.setattr(session, "put_back", lambda app: calls.append(("front", app)))
     monkeypatch.setattr(session, "open_project", lambda logic, path: path.stem)
+    monkeypatch.setattr(session, "document_state",
+                        lambda path: calls.append(("asked again", path)) or after or ("open" if was_open else "closed"))
     monkeypatch.setattr(views, "stopped_by", lambda logic, name: stranger)
 
-    def look(logic, name, labels):
-        return views.Looked(["C major"], "C major", 100.0, "cycle off", "off", None, {"Bass": -10.0}), \
+    def look(logic, name, labels, assistant=True):
+        if seen is not None:
+            seen.append(assistant)
+        told = "off" if assistant else "none in this project"          # as the real reading says it
+        return views.Looked(["C major"], "C major", 100.0, "cycle off", told, None, {"Bass": -10.0}), \
             list(missing), stopped
 
     monkeypatch.setattr(views, "look", look)
     return calls
+
+
+AS_IT_WAS = "it is still open, as it was"
+CHANGED = "it is still open, but Logic counts it as changed; nothing was saved"
+MAY_BE_OPEN = "it may still be open in Logic (close it with \"Don't Save\")"
 
 
 def test_look_closes_what_it_opened(real_project, monkeypatch, capsys):
@@ -151,7 +164,8 @@ def test_look_closes_what_it_opened(real_project, monkeypatch, capsys):
         "mastering assistant: off", "note pad: none", "volumes as Logic shows them: Bass -10.0 dB",
         "closed without saving; the bundle is unchanged",
         "RESULT %s: read in Logic; nothing is open" % real_project.stem]
-    assert calls == ["closed", ("reopened", ["/other.logicx"]), ("front", "Terminal")]
+    assert calls == ["closed", ("reopened", ["/other.logicx"]), ("front", "Terminal"),
+                     ("asked again", real_project.resolve())]
 
 
 def test_look_leaves_open_what_was_open(monkeypatch, capsys, tmp_path):
@@ -161,7 +175,64 @@ def test_look_leaves_open_what_was_open(monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(cli, "read_project", lambda path: a_project())
     assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 0
     assert "left open: it was open before" in capsys.readouterr().out.splitlines()
-    assert calls == [("reopened", ["/other.logicx"]), ("front", "Terminal")]
+    assert calls == [("reopened", ["/other.logicx"]), ("front", "Terminal"),
+                     ("asked again", (tmp_path / "Song.logicx").resolve())]
+
+
+# ---- what is left in a project that was open before (S4) ----
+
+
+def a_project_with_the_assistant(assistant):
+    project = a_project()
+    project.stereo_out = replace(project.stereo_out, plugins=(Plugin("Mastering Assistant", True),) if assistant else ())
+    return project
+
+
+def test_look_says_as_it_was_only_while_logic_still_counts_the_project_unchanged(monkeypatch, capsys, tmp_path):
+    """Logic is asked again once the run is over. Open, but counted as changed: said so in the
+    line before and in the RESULT line, and exit 1."""
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project_with_the_assistant(True))
+    calls = stand_in_for_logic(monkeypatch, was_open=True, after="changed")
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-2:] == [CHANGED, "RESULT Song: read in Logic; %s" % CHANGED]
+    assert AS_IT_WAS not in lines[-1] and "left open: it was open before" not in lines
+    assert calls[-1] == ("asked again", (tmp_path / "Song.logicx").resolve())
+
+
+def test_look_says_so_when_the_project_it_closed_is_still_open(monkeypatch, capsys, tmp_path):
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    stand_in_for_logic(monkeypatch, was_open=False, after="open")
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-2:] == [MAY_BE_OPEN + "; the bundle is unchanged", "RESULT Song: read in Logic; %s" % MAY_BE_OPEN]
+    assert AS_IT_WAS not in lines[-1] and "nothing is open" not in lines[-1]
+
+
+def test_look_says_none_in_this_project_and_opens_no_mastering_assistant_menu(monkeypatch, capsys, tmp_path):
+    """The project's file shows no Mastering Assistant on the Stereo Out: the menu that shows it
+    would switch it on, so it is not opened, and that is no missing reading."""
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project_with_the_assistant(False))
+    seen = []
+    stand_in_for_logic(monkeypatch, was_open=True, seen=seen)
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "mastering assistant: none in this project" in lines
+    assert lines[-1] == "RESULT Song: read in Logic; %s" % AS_IT_WAS
+    assert seen == [False]
+
+
+def test_look_reads_the_mastering_assistant_that_the_project_has(monkeypatch, capsys, tmp_path):
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project_with_the_assistant(True))
+    seen = []
+    stand_in_for_logic(monkeypatch, was_open=False, seen=seen)
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 0
+    assert "mastering assistant: off" in capsys.readouterr().out.splitlines()
+    assert seen == [True]
 
 
 def test_look_says_what_it_could_not_read_and_exits_one(real_project, monkeypatch, capsys):
@@ -206,7 +277,8 @@ def test_look_stops_at_a_window_the_tool_did_not_open(monkeypatch, capsys, tmp_p
     assert "stopped: %s" % AT_WINDOW in lines
     assert lines[-1] == ("RESULT Song: stopped, %s; nothing is open; not read: tempo, locators, "
                          "Mastering Assistant, note pad, volumes" % AT_WINDOW)
-    assert calls == ["closed", ("reopened", ["/other.logicx"]), ("front", "Terminal")]
+    assert calls == ["closed", ("reopened", ["/other.logicx"]), ("front", "Terminal"),
+                     ("asked again", (tmp_path / "Song.logicx").resolve())]
 
 
 def test_look_stopped_before_any_reading_was_made_exits_two(monkeypatch, capsys, tmp_path):
@@ -218,7 +290,8 @@ def test_look_stopped_before_any_reading_was_made_exits_two(monkeypatch, capsys,
     lines = capsys.readouterr().out.splitlines()
     assert lines[-1] == ("RESULT Song: stopped, %s; nothing is open; not read: chords and key, tempo, locators, "
                          "Mastering Assistant, note pad, volumes" % AT_WINDOW)
-    assert calls == ["closed", ("reopened", ["/other.logicx"]), ("front", "Terminal")]
+    assert calls == ["closed", ("reopened", ["/other.logicx"]), ("front", "Terminal"),
+                     ("asked again", (tmp_path / "Song.logicx").resolve())]
 
 
 def test_look_stopped_in_a_project_that_was_open_leaves_it_open(monkeypatch, capsys, tmp_path):
@@ -230,7 +303,8 @@ def test_look_stopped_in_a_project_that_was_open_leaves_it_open(monkeypatch, cap
     assert "left open: it was open before" in lines
     assert lines[-1] == ("RESULT Song: stopped, %s; it is still open, as it was; not read: tempo, locators, "
                          "Mastering Assistant, note pad, volumes" % AT_WINDOW)
-    assert calls == [("reopened", ["/other.logicx"]), ("front", "Terminal")]
+    assert calls == [("reopened", ["/other.logicx"]), ("front", "Terminal"),
+                     ("asked again", (tmp_path / "Song.logicx").resolve())]
 
 
 def test_look_names_a_window_that_is_there_once_it_has_closed(monkeypatch, capsys, tmp_path):
@@ -243,7 +317,8 @@ def test_look_names_a_window_that_is_there_once_it_has_closed(monkeypatch, capsy
     assert "volumes as Logic shows them: Bass -10.0 dB" in lines
     assert "stopped: %s" % AT_WINDOW in lines
     assert lines[-1] == "RESULT Song: read in Logic, then stopped, %s; nothing is open" % AT_WINDOW
-    assert calls == ["closed", ("reopened", ["/other.logicx"]), ("front", "Terminal")]
+    assert calls == ["closed", ("reopened", ["/other.logicx"]), ("front", "Terminal"),
+                     ("asked again", (tmp_path / "Song.logicx").resolve())]
 
 
 def test_look_that_read_nothing_names_a_window_there_once_it_has_closed(monkeypatch, capsys, tmp_path):
@@ -260,4 +335,5 @@ def test_look_that_read_nothing_names_a_window_there_once_it_has_closed(monkeypa
     lines = capsys.readouterr().out.splitlines()
     assert lines[-2:] == ["stopped: %s" % AT_WINDOW,
                           "RESULT Song: nothing was read (LogicError: Logic did not open it); stopped, %s" % AT_WINDOW]
-    assert calls == ["closed", ("reopened", ["/other.logicx"]), ("front", "Terminal")]
+    assert calls == ["closed", ("reopened", ["/other.logicx"]), ("front", "Terminal"),
+                     ("asked again", (tmp_path / "Song.logicx").resolve())]

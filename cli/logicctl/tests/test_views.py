@@ -60,11 +60,23 @@ def test_no_mixer_yet_is_none_and_an_empty_mixer_is_empty():
     assert views.mixer_volumes(FakeLogic(El("AXWindow", title="Song - Mixer: Tracks")), "Song") == {}
 
 
-def a_mixer(title, *channels):
-    """A Mixer window: for each channel its name, then the volume that follows it."""
-    return El("AXWindow", "", title, None, *[
-        El("AXGroup", "", "", None, El("AXTextField", "name", "", who),
-           El("AXTextField", "volume", "volume, %s dB" % db)) for who, db in channels])
+def a_mixer(title, *channels, close=None):
+    """A Mixer window: for each channel its name, then the volume that follows it; and, given
+    `close`, a close button that calls it when pressed."""
+    kids = [El("AXGroup", "", "", None, El("AXTextField", "name", "", who),
+               El("AXTextField", "volume", "volume, %s dB" % db)) for who, db in channels]
+    return El("AXWindow", "", title, None, *(kids + [Button("close", close)] if close else kids))
+
+
+class Button(El):
+    """A button that does something when pressed."""
+
+    def __init__(self, description, pressed):
+        super().__init__("AXButton", description)
+        self.do = pressed
+
+    def perform(self, action):
+        self.do()
 
 
 def test_a_mixer_window_titled_in_the_other_unicode_form_is_found():
@@ -199,3 +211,48 @@ def test_look_stops_too_when_the_windows_cannot_be_looked_at(monkeypatch):
     assert stopped == "the windows could not be checked (AXError: accessibility error -25204 on AXWindows)"
     assert taken == ["tempo"]
     assert missing == ["the locators not read (stopped: %s)" % stopped]
+
+
+# ---- what is left in a project that was open before (S4) ----
+
+class MixerLogic(FakeLogic):
+    """Logic with a Mixer window: Window>Open Mixer shows it when it is not there, and pressing
+    its close button hides it again."""
+
+    def __init__(self, mixer=None):
+        super().__init__()
+        self.shown, self.pressed = ([] if mixer is None else [mixer]), []
+
+    def windows(self):
+        return list(self.shown)
+
+    def click_menu(self, path):
+        self.pressed.append(path)
+        if path == views.MIXER_MENU and not self.shown:
+            self.shown.append(a_mixer("Song - Mixer: Tracks", ("Bass", "-10.0"), close=self.shown.clear))
+
+
+def test_the_mixer_window_the_tool_opened_is_closed_again():
+    """The Mixer would stay in a project that was open before: the window the tool opened is
+    closed once the volumes are read."""
+    logic = MixerLogic()
+    assert views.volumes(logic, "Song", ["Bass"]) == {"Bass": -10.0}
+    assert (logic.pressed, logic.windows()) == ([views.MIXER_MENU], [])
+
+
+def test_a_mixer_window_that_was_open_already_is_left_alone():
+    """Only the tool's own window is closed: one the user had open stays, and nothing in it is pressed."""
+    mixer = a_mixer("Song - Mixer: Tracks", ("Bass", "-10.0"))
+    logic = MixerLogic(mixer)
+    assert views.volumes(logic, "Song", ["Bass"]) == {"Bass": -10.0}
+    assert (logic.pressed, logic.windows()) == ([views.MIXER_MENU], [mixer])
+
+
+def test_look_does_not_open_the_mastering_assistant_menu_when_the_project_has_none(monkeypatch):
+    """The menu would switch the Mastering Assistant on: a change to a project the user has open."""
+    table, taken = readings(("tempo", 100.0), ("Mastering Assistant", "on"), ("note pad", "words"))
+    monkeypatch.setattr(views, "READINGS", table)
+    looked, missing, stopped = views.look(FakeLogic(), "Song", [], assistant=False)
+    assert taken == ["tempo", "note pad"]
+    assert getattr(looked, "kept_Mastering Assistant") == "none in this project"
+    assert (missing, stopped) == ([], None)

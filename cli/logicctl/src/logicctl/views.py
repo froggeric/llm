@@ -123,14 +123,19 @@ def mixer_volumes(logic, name: str) -> dict[str, float | None] | None:
 
 
 def volumes(logic, name: str, labels: list[str]) -> dict[str, float | None]:
-    """Every channel's volume, as the Mixer shows it; waits until the named ones are there."""
+    """Every channel's volume, as the Mixer shows it; waits until the named ones are there.
+    The Mixer window is closed again when the tool opened it: one that was open stays (S4)."""
+    opened = mixer_window(logic, name) is None
     logic.click_menu(MIXER_MENU)
 
     def read():
         found = mixer_volumes(logic, name)
         return found if found and all(label in found for label in labels) else None
 
-    return ax.wait_for(read, "the mixer's volume read-outs", 25)
+    found = ax.wait_for(read, "the mixer's volume read-outs", 25)
+    if opened:
+        close_window(logic, mixer_window(logic, name))
+    return found
 
 
 @dataclass
@@ -168,21 +173,29 @@ def stopped_by(logic, name: str) -> str | None:
     return "a window the tool did not open is on screen (%s)" % window if window else None
 
 
-def look(logic, name: str, labels: list[str]) -> tuple[Looked, list[str], str | None]:
+def look(logic, name: str, labels: list[str],
+         assistant: bool = True) -> tuple[Looked, list[str], str | None]:
     """What Logic shows; the readings that could not be made, each as
     "the <reading> not read (<reason>)"; and why the reading stopped (`stopped_by`), or None.
 
     One reading failing does not stop the others. After each reading the windows are looked at
     (S3): a window the tool did not open stops the reading, and the readings not taken yet are
-    among the failures, with that reason."""
+    among the failures, with that reason.
+
+    `assistant` is False when the project's file shows no Mastering Assistant on the Stereo Out.
+    The menu that shows it would switch it on, a change to a project the user has open, so it is
+    not opened: the reading says "none in this project", and is no reading not made."""
     looked, missing = Looked(), []
     left = [what for what, _take, _keep in READINGS]
     for what, take, keep in READINGS:
         left.remove(what)
-        try:
-            keep(looked, take(logic, name, labels) if what == "volumes" else take(logic, name))
-        except (ax.LogicError, ax.AXError) as e:
-            missing.append("the %s not read (%s)" % (what, str(e)[:120]))
+        if what == "Mastering Assistant" and not assistant:
+            keep(looked, "none in this project")
+        else:
+            try:
+                keep(looked, take(logic, name, labels) if what == "volumes" else take(logic, name))
+            except (ax.LogicError, ax.AXError) as e:
+                missing.append("the %s not read (%s)" % (what, str(e)[:120]))
         stopped = stopped_by(logic, name)
         if stopped:
             missing += ["the %s not read (stopped: %s)" % (other, stopped) for other in left]
