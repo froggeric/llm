@@ -163,29 +163,32 @@ READINGS = (
 READING_NAMES = tuple(what for what, _take, _keep in READINGS)
 
 
-def stopped_by(logic, name: str) -> str | None:
+def stopped_by(logic, names) -> str | None:
     """S3, after a reading or after the close: why the tool stops, or None when it may go on.
-    Nothing is pressed in that window. A check that itself fails stops the tool too, and says so."""
+    `names`: the projects whose windows are not strangers (`session.stranger`). Nothing is pressed
+    in that window. A check that itself fails stops the tool too, and says so."""
     try:
-        window = stranger(logic, name)
+        window = stranger(logic, names)
     except Exception as e:                  # noqa: BLE001 - nothing can be said about Logic's windows
         return "the windows could not be checked (%s: %s)" % (type(e).__name__, str(e)[:120])
     return "a window the tool did not open is on screen (%s)" % window if window else None
 
 
-def look(logic, name: str, labels: list[str],
+def look(logic, name: str, labels: list[str], names: list[str] = (),
          assistant: bool = True) -> tuple[Looked, list[str], str | None]:
     """What Logic shows; the readings that could not be made, each as
     "the <reading> not read (<reason>)"; and why the reading stopped (`stopped_by`), or None.
 
     One reading failing does not stop the others. After each reading the windows are looked at
     (S3): a window the tool did not open stops the reading, and the readings not taken yet are
-    among the failures, with that reason.
+    among the failures, with that reason. `names`: the projects that were open before the run,
+    whose windows are no stranger, as in the check that precedes the run.
 
     `assistant` is False when the project's file shows no Mastering Assistant on the Stereo Out.
     The menu that shows it would switch it on, a change to a project the user has open, so it is
     not opened: the reading says "none in this project", and is no reading not made."""
     looked, missing = Looked(), []
+    names = [*names, name]                  # the project of the run too, open before or not
     left = [what for what, _take, _keep in READINGS]
     for what, take, keep in READINGS:
         left.remove(what)
@@ -196,7 +199,7 @@ def look(logic, name: str, labels: list[str],
                 keep(looked, take(logic, name, labels) if what == "volumes" else take(logic, name))
             except Exception as e:             # noqa: BLE001 - named below, with its type: the others go on
                 missing.append("the %s not read (%s: %s)" % (what, type(e).__name__, str(e)[:120]))
-        stopped = stopped_by(logic, name)
+        stopped = stopped_by(logic, names)
         if stopped:
             missing += ["the %s not read (stopped: %s)" % (other, stopped) for other in left]
             return looked, missing, stopped

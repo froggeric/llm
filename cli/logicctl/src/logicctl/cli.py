@@ -352,7 +352,8 @@ def cmd_look(args) -> int:
     print(_look_head(name, launching=not state.running),          # S9: said before Logic is touched
           file=sys.stderr if args.json else sys.stdout, flush=True)
     _touching_from_here()
-    return _look(args, path, name, found)
+    names = session.document_names(state.documents)   # the projects open before the run, as the check before it names them
+    return _look(args, path, name, found, names)
 
 
 def _look_head(name: str, launching: bool) -> str:
@@ -363,7 +364,7 @@ def _look_head(name: str, launching: bool) -> str:
     return "Logic: opening %s (Logic is taken over for about half a minute)" % name
 
 
-def _look(args, path: Path, name: str, found: Project) -> int:
+def _look(args, path: Path, name: str, found: Project, names: list[str]) -> int:
     """`look` in Logic: open, read, close. Whatever fails on the way is named in the lines, so
     that the run ends with them and a code (main() is the last line of defence for the rest)."""
     before = front = logic = None
@@ -384,7 +385,7 @@ def _look(args, path: Path, name: str, found: Project) -> int:
             opening = True
             name = session.open_project(logic, path)
             looked, missing, stopped = views.look(logic, name, [track.name for track in found.tracks],
-                                                  assistant=_has_assistant(found))
+                                                  names=names, assistant=_has_assistant(found))
         except Exception as e:                             # noqa: BLE001 - said in the RESULT line
             failure = _why(e)
         finally:
@@ -393,7 +394,7 @@ def _look(args, path: Path, name: str, found: Project) -> int:
                     session.close_without_saving(logic, path)
             except Exception as e:                         # noqa: BLE001 - recorded, not raised: the lines print
                 close_failed = _why(e)
-            stopped_after = views.stopped_by(logic, name)  # S3, once the project is closed
+            stopped_after = views.stopped_by(logic, [*names, name])   # S3, once the project is closed
             try:
                 session.reopen(others)
             except Exception as e:                         # noqa: BLE001 - said in the lines: the readings are kept

@@ -102,16 +102,24 @@ def question(logic, names: list[str]) -> str | None:
     return None
 
 
-def stranger(logic, name: str, wait: float = 2.0) -> str | None:
-    """S3, while the tool works: the first window that is neither the project's, Logic's progress
-    window ("Logic Pro", at any time) nor a help tag (the tooltip that follows the pointer), as
-    "title: words"; None when there is none.
+def document_names(documents) -> list[str]:
+    """The names of the projects in what Logic lists as open: their windows are titled with them.
+    The check before the run and the check while the tool works both exempt them."""
+    return [one_text(os.path.splitext(os.path.basename(path))[0]) for path, _changed in documents if path]
+
+
+def stranger(logic, names, wait: float = 2.0) -> str | None:
+    """S3, while the tool works: the first window that is none of these, as "title: words"; None
+    when there is none. What the check before the run exempts (`question`, from `status`): the
+    windows of the projects that were open before the run, each by its name in `names`
+    (`document_names`), and Logic's start screens; and a help tag (the tooltip that follows the
+    pointer). A window of a project that was not open before the run is named.
 
     A window that is closing does not count. It stays listed for an instant after the tool closed
     it, and its words go before it does: a window whose role cannot be read is gone, and one
     without words is looked at again for up to <wait> seconds and counts only when it is still
     there, without words."""
-    name = one_text(name)
+    names = [one_text(one) for one in names]
     silent: dict[tuple, float] = {}         # a window without words: when it was first seen so
     while True:
         now, listed = time.time(), set()
@@ -120,8 +128,8 @@ def stranger(logic, name: str, wait: float = 2.0) -> str | None:
             if role is None or role == "AXHelpTag":
                 continue                            # gone, or the tooltip that follows the pointer
             title = one_text(window.title)
-            if names_project(title, name) or title == "Logic Pro":
-                continue                            # the project's own, or Logic's progress window
+            if any(names_project(title, one) for one in names) or title in START_SCREENS:
+                continue                            # a project's own, or one of Logic's start screens
             key = (role, title)
             listed.add(key)
             words = " ".join(logic.texts(window)).strip()
@@ -150,8 +158,7 @@ def status() -> Status:
         state.error = state.error or str(e)
         return state
     state.accessibility = bool(ax._is_trusted())
-    names = [one_text(os.path.splitext(os.path.basename(path))[0]) for path, _changed in documents if path]
-    state.question = question(logic, names)
+    state.question = question(logic, document_names(documents))
     return state
 
 

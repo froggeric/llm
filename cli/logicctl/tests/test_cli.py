@@ -11,6 +11,8 @@ from logicctl import cli, project as project_module, session, views
 from logicctl.notepad import NotePad
 from logicctl.project import Plugin, Project, Region, Track
 
+REAL_LOOK, REAL_STOPPED_BY = views.look, views.stopped_by     # before any test replaces them
+
 
 def a_project() -> Project:
     return Project(
@@ -121,13 +123,16 @@ def test_look_refuses_before_touching_logic(real_project, monkeypatch, capsys):
                    "(Logic Pro: Save?))\n" % real_project.stem)
 
 
-def stand_in_for_logic(monkeypatch, was_open, missing=(), stopped=None, stranger=None, after=None, seen=None):
+def stand_in_for_logic(monkeypatch, was_open, missing=(), stopped=None, stranger=None, after=None, seen=None,
+                       documents=()):
     """Logic, replaced: every call into it is recorded in the list that comes back. `stopped`: why
     the reading stops; `stranger`: what the check after the close answers (None: no window);
     `after`: what Logic answers of the project once the run is over (by default: as it was);
-    `seen`: gets what the reading is told about the Mastering Assistant."""
+    `seen`: gets what the reading is told about the Mastering Assistant; `documents`: what Logic
+    says it has open before the run, as (path, changed)."""
     calls = []
-    monkeypatch.setattr(session, "status", lambda: session.Status(running=True, accessibility=True))
+    monkeypatch.setattr(session, "status",
+                        lambda: session.Status(running=True, accessibility=True, documents=list(documents)))
     monkeypatch.setattr(session, "bundle_digest", lambda path: "same")
     monkeypatch.setattr(session, "frontmost", lambda: "Terminal")
     monkeypatch.setattr(session, "connect", lambda: object())
@@ -139,9 +144,9 @@ def stand_in_for_logic(monkeypatch, was_open, missing=(), stopped=None, stranger
     monkeypatch.setattr(session, "open_project", lambda logic, path: path.stem)
     monkeypatch.setattr(session, "document_state",
                         lambda path: calls.append(("asked again", path)) or after or ("open" if was_open else "closed"))
-    monkeypatch.setattr(views, "stopped_by", lambda logic, name: stranger)
+    monkeypatch.setattr(views, "stopped_by", lambda logic, names: stranger)
 
-    def look(logic, name, labels, assistant=True):
+    def look(logic, name, labels, names=(), assistant=True):
         if seen is not None:
             seen.append(assistant)
         told = "off" if assistant else "none in this project"          # as the real reading says it
@@ -563,6 +568,88 @@ def test_readings_are_kept_when_a_call_after_the_close_fails(monkeypatch, capsys
     assert "volumes as Logic shows them: Bass -10.0 dB" in lines
     assert "not done: %s (RuntimeError: boom)" % was_not_done in lines
     assert lines[-1] == "RESULT Song: read in Logic; nothing is open; not done: %s" % was_not_done
+
+
+# ---- rule S3 while the tool works: it exempts what the check before the run exempts ----
+
+class WindowInLogic:
+    def __init__(self, title, words=()):
+        self.title, self.role, self.words = title, "AXWindow", list(words)
+
+    def get(self, name, default=None):
+        return self.role if name == "AXRole" else default
+
+
+class WindowsInLogic:
+    """Logic as the reading's window check sees it: its windows frame by frame (each ask gives the
+    next frame; the last stays), and their words. A window is its title, or (title, words)."""
+
+    def __init__(self, *frames):
+        self.frames = [[window if isinstance(window, WindowInLogic) else
+                        WindowInLogic(window) if isinstance(window, str) else WindowInLogic(*window)
+                        for window in frame] for frame in frames]
+
+    def windows(self):
+        self.given = self.frames.pop(0) if len(self.frames) > 1 else self.frames[0]
+        return list(self.given)
+
+    def texts(self, window):
+        return window.words
+
+
+def stand_in_for_a_reading(monkeypatch, windows, documents, was_open):
+    """look with its real reading and its real window check: only the readings themselves, and
+    Logic, are stand-ins. `windows`: Logic's windows, frame by frame; `documents`: what Logic had
+    open before the run. What comes back: the names of the readings taken, in order."""
+    stand_in_for_logic(monkeypatch, was_open=was_open, documents=documents)
+    monkeypatch.setattr(views, "look", REAL_LOOK)
+    monkeypatch.setattr(views, "stopped_by", REAL_STOPPED_BY)
+    monkeypatch.setattr(session, "connect", lambda: WindowsInLogic(*windows))
+    taken = []
+
+    def take(what):
+        def read(logic, name, labels=None, notes=None):
+            taken.append(what)
+            return "read"
+        return read
+
+    keep = lambda looked, value, what: setattr(looked, "kept_" + what.replace(" ", "_"), value)   # noqa: E731
+    monkeypatch.setattr(views, "READINGS", [(what, take(what), lambda looked, value, what=what: keep(looked, value, what))
+                                            for what in EVERY_READING])
+    return taken
+
+
+@pytest.mark.parametrize("open_before", [False, True])
+def test_another_project_open_before_the_run_does_not_stop_the_reading(monkeypatch, capsys, tmp_path, open_before):
+    """The check before the run exempts every project that is open; so does the check while the tool
+    works. With another project open, its Mixer showing, every reading is taken, whether the project
+    of the run was open before or not."""
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    project = str(tmp_path / "Song.logicx")
+    documents = [("/where/other.logicx", False)] + ([(project, False)] if open_before else [])
+    windows = [["Song - Tracks", "other - Tracks", "other - Mixer: Tracks"]]
+    taken = stand_in_for_a_reading(monkeypatch, windows, documents, was_open=open_before)
+    assert cli.main(["look", project]) == 0
+    assert taken == list(EVERY_READING)
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "RESULT Song: read in Logic; %s" % (AS_IT_WAS if open_before else "nothing is open"))
+
+
+def test_a_window_of_a_project_that_was_not_open_before_stops_the_reading(monkeypatch, capsys, tmp_path):
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    project = str(tmp_path / "Song.logicx")
+    before = ["Song - Tracks", "other - Tracks"]
+    with_third = before + [("third - Tracks", ["A file is missing"])]
+    taken = stand_in_for_a_reading(monkeypatch, [before, with_third], [("/where/other.logicx", False)], was_open=False)
+    assert cli.main(["look", project]) == 1
+    assert taken == ["chords and key", "tempo"]
+    at = "a window the tool did not open is on screen (third - Tracks: A file is missing)"
+    last = capsys.readouterr().out.splitlines()[-1]
+    # the window is still there after the close, and is named again there (the double "stopped" is deferred)
+    assert last.startswith("RESULT Song: stopped, %s" % at)
+    assert last.endswith("; nothing is open; not read: locators, Mastering Assistant, note pad, volumes")
 
 
 # ---- show --check-plugins: what this Mac lists, or that it cannot be said ----

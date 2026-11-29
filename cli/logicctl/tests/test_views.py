@@ -226,6 +226,27 @@ def test_look_stops_too_when_the_windows_cannot_be_looked_at(monkeypatch):
     assert missing == ["the locators not read (stopped: %s)" % stopped]
 
 
+def test_look_goes_on_while_the_windows_are_those_of_the_projects_open_before(monkeypatch):
+    """Another project was open before the run: its windows are no stranger, and every reading is
+    taken, as after the check that precedes the run."""
+    table, taken = readings(("tempo", 100.0), ("locators", "cycle off"))
+    monkeypatch.setattr(views, "READINGS", table)
+    own, other = El("AXWindow", "", "Song - Tracks"), El("AXWindow", "", "other - Tracks")
+    looked, missing, stopped = views.look(FakeLogic(own, other), "Song", [], names=["Song", "other"])
+    assert (taken, missing, stopped) == (["tempo", "locators"], [], None)
+
+
+def test_look_stops_at_the_window_of_a_project_that_was_not_open_before(monkeypatch):
+    table, taken = readings(("tempo", 100.0), ("locators", "cycle off"))
+    monkeypatch.setattr(views, "READINGS", table)
+    own, other = El("AXWindow", "", "Song - Tracks"), El("AXWindow", "", "other - Tracks")
+    third = El("AXWindow", "", "third - Tracks", None, El("AXStaticText", "", "", "A file is missing"))
+    _looked, missing, stopped = views.look(FakeLogic(own, other, third), "Song", [], names=["Song", "other"])
+    assert taken == ["tempo"]
+    assert stopped == "a window the tool did not open is on screen (third - Tracks: A file is missing)"
+    assert missing == ["the locators not read (stopped: %s)" % stopped]
+
+
 # ---- what is left in a project that was open before (S4) ----
 
 class MixerLogic(FakeLogic):

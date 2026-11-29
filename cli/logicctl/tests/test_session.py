@@ -118,10 +118,10 @@ class Clock:
 def test_while_the_tool_works_a_window_that_is_not_the_project_s_is_named_with_its_words():
     """S3: any window other than the project's makes the tool stop, and it is named with its words."""
     bouncing = Window("Bounce “Song”", texts=["Bouncing"])
-    assert session.stranger(FakeLogic(bouncing), "Song") == "Bounce “Song”: Bouncing"
+    assert session.stranger(FakeLogic(bouncing), ["Song"]) == "Bounce “Song”: Bouncing"
     untitled = Window("", texts=["You are about to delete channel strips!"])
-    assert session.stranger(FakeLogic(untitled), "Song") == "You are about to delete channel strips!"
-    assert session.stranger(FakeLogic(), "Song") is None
+    assert session.stranger(FakeLogic(untitled), ["Song"]) == "You are about to delete channel strips!"
+    assert session.stranger(FakeLogic(), ["Song"]) is None
 
 
 def test_while_the_tool_works_the_project_s_window_the_progress_window_and_a_help_tag_are_no_stranger():
@@ -130,37 +130,58 @@ def test_while_the_tool_works_the_project_s_window_the_progress_window_and_a_hel
     name = "Τα μαύρα ρούχα"
     logic = FakeLogic(Window(unicodedata.normalize("NFD", name + " - Tracks")), Window("Logic Pro"),
                       Window("", "AXHelpTag", ["a tip"]))
-    assert session.stranger(logic, name) is None
+    assert session.stranger(logic, [name]) is None
 
 
 def test_a_window_whose_role_cannot_be_read_is_gone():
     """A window the tool closed stays listed for an instant, and its words go before it does;
     sometimes its role can no longer be read. Then it is gone, and no stranger."""
     closing = Window("Mastering Assistant", role=None, texts=["words left over"])
-    assert session.stranger(FakeLogic(closing), "Song") is None
+    assert session.stranger(FakeLogic(closing), ["Song"]) is None
 
 
 def test_a_window_whose_words_are_gone_and_that_vanishes_is_no_stranger(monkeypatch):
     monkeypatch.setattr(session, "time", Clock())
     logic = Frames([Window("Mastering Assistant")], [])
-    assert session.stranger(logic, "Song") is None
+    assert session.stranger(logic, ["Song"]) is None
     assert logic.frames == [[]]                      # it was looked at again, and it was gone
 
 
 def test_a_window_without_words_that_stays_counts(monkeypatch):
     """Looked at again for up to about two seconds: it counts when it is still there, without words."""
     monkeypatch.setattr(session, "time", Clock())
-    assert session.stranger(FakeLogic(Window("Loading…")), "Song") == "Loading…: no text"
+    assert session.stranger(FakeLogic(Window("Loading…")), ["Song"]) == "Loading…: no text"
 
 
 def test_of_two_windows_without_words_only_the_one_that_stays_counts(monkeypatch):
     """One is closing and vanishes, the other is still there two seconds later: only that one counts."""
     monkeypatch.setattr(session, "time", Clock())
     closing, staying = Window("Mastering Assistant"), Window("Loading…")
-    assert session.stranger(Frames([closing, staying], [staying]), "Song") == "Loading…: no text"
+    assert session.stranger(Frames([closing, staying], [staying]), ["Song"]) == "Loading…: no text"
 
 
 def test_a_window_that_comes_up_with_words_while_another_is_looked_at_is_named_at_once(monkeypatch):
     monkeypatch.setattr(session, "time", Clock())
     closing, alert = Window("Mastering Assistant"), Window("", texts=["Cancel?", "OK"])
-    assert session.stranger(Frames([closing], [closing, alert]), "Song") == "Cancel? OK"
+    assert session.stranger(Frames([closing], [closing, alert]), ["Song"]) == "Cancel? OK"
+
+
+def test_while_the_tool_works_the_windows_of_the_projects_open_before_are_no_stranger():
+    """What the check before the run exempts, the check while the tool works exempts: the windows
+    of every project that was open before the run (`status` lists them), and Logic's start screens."""
+    logic = FakeLogic(Window("Song - Tracks"), Window("other - Tracks"), Window("third - Mixer: Tracks"),
+                      Window("Choose a Project"), Window("Logic Pro"))
+    assert session.stranger(logic, ["Song", "other", "third"]) is None
+
+
+def test_while_the_tool_works_a_window_of_a_project_that_was_not_open_before_is_named(monkeypatch):
+    monkeypatch.setattr(session, "time", Clock())
+    logic = FakeLogic(Window("Song - Tracks"), Window("other - Tracks"), Window("third - Tracks"))
+    assert session.stranger(logic, ["Song", "other"]) == "third - Tracks: no text"
+
+
+def test_the_names_are_those_of_the_projects_logic_lists_as_open():
+    """The same list of names for the check before the run and the check while the tool works."""
+    handed_back = unicodedata.normalize("NFD", "/y/Τα μαύρα ρούχα.logicx")
+    documents = [("/x/Song.logicx", False), ("", True), (handed_back, True)]
+    assert session.document_names(documents) == ["Song", "Τα μαύρα ρούχα"]
