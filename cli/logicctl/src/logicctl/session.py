@@ -183,14 +183,20 @@ def open_state(path) -> str:
     return "open" if any(p and same_path(p, path) for p, _changed in documents) else "closed"
 
 
-def document_state(path) -> str:
-    """'open' when Logic has this project open and counts it as it was saved, 'changed' when it
-    has it open with changes, 'closed', or 'unknown' when Logic does not say."""
+def asked_state(path) -> tuple[str, str | None]:
+    """(The state of a project as Logic tells it, and why Logic does not tell it.) The state is
+    'open' when Logic has the project open and counts it as it was saved, 'changed' when it has
+    it open with changes, 'closed', or 'unknown' when Logic does not say."""
     documents, error = open_documents()
     if error:
-        return "unknown"
-    return next(("changed" if modified else "open" for p, modified in documents if p and same_path(p, path)),
-                "closed")
+        return "unknown", error
+    return next((("changed" if modified else "open") for p, modified in documents if p and same_path(p, path)),
+                "closed"), None
+
+
+def document_state(path) -> str:
+    """The state of a project as Logic tells it (`asked_state`)."""
+    return asked_state(path)[0]
 
 
 def refusals(state: Status) -> list[str]:
@@ -292,7 +298,8 @@ def close_without_saving(logic, path) -> None:
         _answer_save_prompt(logic, "Don")
         time.sleep(0.3)
     thread.join(35)
-    ax.wait_for(lambda: open_state(path) != "open" or None, "the project to close", 30)
+    # done only when Logic says "closed": `unknown` after the attempt is not "closed"
+    ax.wait_for(lambda: open_state(path) == "closed" or None, "the project to close", 30)
 
 
 def bundle_digest(path) -> str:

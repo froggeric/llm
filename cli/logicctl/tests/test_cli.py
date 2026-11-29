@@ -144,14 +144,29 @@ def stand_in_for_logic(monkeypatch, was_open, missing=(), stopped=None, stranger
     monkeypatch.setattr(session, "open_project", lambda logic, path: path.stem)
     monkeypatch.setattr(session, "document_state",
                         lambda path: calls.append(("asked again", path)) or after or ("open" if was_open else "closed"))
+    asked = []
+
+    def asked_state(asked_path):
+        """What Logic says of the project: before the run as the test says it was; after the close
+        as `after` says (by default: as it was)."""
+        if asked:                                           # not the first ask: the one after the close
+            calls.append(("asked again", asked_path))
+            return (after or ("open" if was_open else "closed")), None
+        asked.append(asked_path)
+        return ("open" if was_open else "closed"), None
+
+    monkeypatch.setattr(session, "asked_state", asked_state, raising=False)
     monkeypatch.setattr(views, "stopped_by", lambda logic, names: stranger)
 
     def look(logic, name, labels, names=(), assistant=True):
         if seen is not None:
             seen.append(assistant)
         told = "off" if assistant else "none in this project"          # as the real reading says it
-        return views.Looked(["C major"], "C major", 100.0, "cycle off", told, None, {"Bass": -10.0}), \
-            list(missing), stopped
+        failed = {one[4:].split(" not read")[0] for one in missing}
+        looked = views.Looked(["C major"], "C major", 100.0, "cycle off", told, None, {"Bass": -10.0})
+        looked.made = [what for what in EVERY_READING if what not in failed
+                       and not (what == "Mastering Assistant" and not assistant)]
+        return looked, list(missing), stopped
 
     monkeypatch.setattr(views, "look", look)
     return calls
@@ -392,7 +407,7 @@ def test_nothing_read_and_a_close_that_fails_exits_two(monkeypatch, capsys, tmp_
     monkeypatch.setattr(session, "close_without_saving", does_not_close)
     assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 2
     assert capsys.readouterr().out.splitlines()[-1] == (
-        "RESULT Song: read in Logic; %s; not read: chords and key, tempo, locators, Mastering Assistant, "
+        "RESULT Song: nothing was read; %s; not read: chords and key, tempo, locators, Mastering Assistant, "
         "note pad, volumes" % MAY_BE_OPEN)
 
 
@@ -414,8 +429,9 @@ def test_a_call_that_fails_before_the_project_is_opened_ends_with_a_result_line(
 
     monkeypatch.setattr(session, call, fails)
     assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 2
+    compared = "; the bundle was not compared" if call == "bundle_digest" else "; the bundle is unchanged"
     assert capsys.readouterr().out.splitlines() == [
-        HEAD, "closed without saving; the bundle is unchanged",
+        HEAD, NOTHING_OPENED + compared,
         "RESULT Song: nothing was read (%s: %s)" % (type(error).__name__, error)]
     assert calls == [("asked again", (tmp_path / "Song.logicx").resolve())]
 
@@ -434,7 +450,7 @@ def test_a_failure_before_the_tool_could_open_does_not_ask_to_close_a_project_th
     assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 2
     why = "LogicError: macOS does not let this app use accessibility"
     assert capsys.readouterr().out.splitlines() == [
-        HEAD, "it is still open; the bundle is unchanged", "RESULT Song: nothing was read (%s)" % why]
+        HEAD, "left open: it was open before; the bundle is unchanged", "RESULT Song: nothing was read (%s)" % why]
 
 
 def test_a_damaged_project_given_to_look_exits_two_with_a_result_line(real_project, project_copy, monkeypatch,
@@ -539,11 +555,15 @@ def test_readings_are_kept_when_logic_cannot_be_asked_afterwards_what_it_has_ope
     (tmp_path / "Song.logicx").mkdir()
     monkeypatch.setattr(cli, "read_project", lambda path: a_project())
     stand_in_for_logic(monkeypatch, was_open=False)
+    asked = []
 
-    def cannot(path):
-        raise session.ax.LogicError("Logic did not answer AppleScript in time")
+    def asked_state(asked_path):
+        asked.append(asked_path)
+        if len(asked) > 1:                                  # the question after the close
+            raise session.ax.LogicError("Logic did not answer AppleScript in time")
+        return "closed", None
 
-    monkeypatch.setattr(session, "document_state", cannot)
+    monkeypatch.setattr(session, "asked_state", asked_state)
     assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 1
     lines = capsys.readouterr().out.splitlines()
     assert "volumes as Logic shows them: Bass -10.0 dB" in lines
@@ -650,6 +670,138 @@ def test_a_window_of_a_project_that_was_not_open_before_stops_the_reading(monkey
     # the window is still there after the close, and is named again there (the double "stopped" is deferred)
     assert last.startswith("RESULT Song: stopped, %s" % at)
     assert last.endswith("; nothing is open; not read: locators, Mastering Assistant, note pad, volumes")
+
+
+# ---- say only what Logic said ----
+
+NOTHING_OPENED = "nothing was opened"
+NOT_OPEN_ANYMORE = "it is no longer open: the tool closed nothing"
+
+
+@pytest.mark.parametrize("open_before", [False, True])
+def test_when_logic_does_not_say_after_the_close_whether_the_project_is_still_open_nothing_else_is_said(
+        monkeypatch, capsys, tmp_path, open_before):
+    """`unknown` after the close: the lines do not say "closed" or "nothing is open". They say that
+    Logic does not say, the last line too; exit 1."""
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    stand_in_for_logic(monkeypatch, was_open=open_before, after="unknown")
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 1
+    out = capsys.readouterr().out
+    assert out.splitlines()[-2:] == [NOT_SAID + "; the bundle is unchanged",
+                                     "RESULT Song: read in Logic; %s" % NOT_SAID]
+    for not_said in ("nothing is open", "closed without saving", AS_IT_WAS, "left open"):
+        assert not_said not in out
+
+
+def test_when_logic_does_not_say_after_the_close_and_nothing_was_read_the_exit_is_two(monkeypatch, capsys, tmp_path):
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    stand_in_for_logic(monkeypatch, was_open=False, after="unknown",
+                       missing=["the %s not read (gave up waiting)" % what for what in EVERY_READING])
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 2
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "RESULT Song: nothing was read; %s; not read: chords and key, tempo, locators, Mastering Assistant, "
+        "note pad, volumes" % NOT_SAID)
+
+
+def test_when_logic_does_not_say_before_the_run_whether_it_has_the_project_open_look_refuses(
+        monkeypatch, capsys, tmp_path):
+    """Nothing is touched then: Logic is not connected to, the takeover is not announced; exit 2,
+    with the reason in the last line."""
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    stand_in_for_logic(monkeypatch, was_open=False)
+    monkeypatch.setattr(session, "asked_state", lambda path: ("unknown", "Logic did not answer in time"), raising=False)
+    monkeypatch.setattr(session, "connect", lambda: (_ for _ in ()).throw(AssertionError("Logic was touched")))
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 2
+    assert capsys.readouterr().out == (
+        "RESULT Song: refused, nothing was opened (Logic does not say whether it has this project open: "
+        "Logic did not answer in time)\n")
+
+
+def test_a_project_that_logic_counts_as_changed_before_the_run_makes_look_refuse_too(monkeypatch, capsys, tmp_path):
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    stand_in_for_logic(monkeypatch, was_open=False)
+    monkeypatch.setattr(session, "asked_state", lambda path: ("changed", None), raising=False)
+    monkeypatch.setattr(session, "connect", lambda: (_ for _ in ()).throw(AssertionError("Logic was touched")))
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 2
+    assert capsys.readouterr().out == (
+        "RESULT Song: refused, nothing was opened (Logic has %s open with unsaved changes)\n"
+        % (tmp_path / "Song.logicx").resolve())
+
+
+def test_nothing_read_is_said_so_and_exits_two(monkeypatch, capsys, tmp_path):
+    """No reading made: "read in Logic" is not said, and the exit is 2."""
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    stand_in_for_logic(monkeypatch, was_open=False,
+                       missing=["the %s not read (gave up waiting)" % what for what in EVERY_READING])
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 2
+    out = capsys.readouterr().out
+    assert "read in Logic" not in out
+    assert out.splitlines()[-1] == (
+        "RESULT Song: nothing was read; nothing is open; not read: chords and key, tempo, locators, "
+        "Mastering Assistant, note pad, volumes")
+
+
+def test_none_in_this_project_is_an_answer_not_a_reading(monkeypatch, capsys, tmp_path):
+    """A project without the Mastering Assistant: the five other readings failing is no reading
+    made: exit 2."""
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project_with_the_assistant(False))
+    five = [what for what in EVERY_READING if what != "Mastering Assistant"]
+    stand_in_for_logic(monkeypatch, was_open=False,
+                       missing=["the %s not read (gave up waiting)" % what for what in five])
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 2
+    lines = capsys.readouterr().out.splitlines()
+    assert "mastering assistant: none in this project" in lines
+    assert lines[-1] == ("RESULT Song: nothing was read; nothing is open; not read: chords and key, tempo, "
+                         "locators, note pad, volumes")
+
+
+def test_closed_without_saving_is_said_only_when_the_tool_closed_something(monkeypatch, capsys, tmp_path):
+    """Nothing was opened, because the run failed before the open: said so. A project that was open
+    before and that somebody else closed meanwhile: said so, and exit 1."""
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    stand_in_for_logic(monkeypatch, was_open=False)
+
+    def not_connected():
+        raise session.ax.LogicError("Logic Pro is not running")
+
+    monkeypatch.setattr(session, "connect", not_connected)
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 2
+    assert capsys.readouterr().out.splitlines()[1] == NOTHING_OPENED + "; the bundle is unchanged"
+
+    calls = stand_in_for_logic(monkeypatch, was_open=True, after="closed")
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 1
+    assert capsys.readouterr().out.splitlines()[-2:] == [NOT_OPEN_ANYMORE + "; the bundle is unchanged",
+                                                         "RESULT Song: read in Logic; nothing is open"]
+    assert calls == [("reopened", ["/other.logicx"]), ("front", "Terminal"),
+                     ("asked again", (tmp_path / "Song.logicx").resolve())]
+
+
+def test_the_bundle_is_said_to_be_unchanged_only_when_it_was_compared(monkeypatch, capsys, tmp_path):
+    """The digest after the run fails: said not compared, with why; exit 1. (When the first one
+    fails, the run has failed before anything was opened: see the cases of the call before the open.)"""
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    stand_in_for_logic(monkeypatch, was_open=False)
+    answers = iter(["same", OSError("Permission denied")])
+
+    def digest(path):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(session, "bundle_digest", digest)
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 1
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        "closed without saving; the bundle was not compared (OSError: Permission denied)",
+        "RESULT Song: read in Logic; nothing is open"]
 
 
 # ---- show --check-plugins: what this Mac lists, or that it cannot be said ----

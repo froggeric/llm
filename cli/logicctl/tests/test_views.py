@@ -247,6 +247,16 @@ def test_look_stops_at_the_window_of_a_project_that_was_not_open_before(monkeypa
     assert missing == ["the locators not read (stopped: %s)" % stopped]
 
 
+def test_only_the_readings_that_were_made_are_said_to_be_made(monkeypatch):
+    """`made` names the readings that were made: a failed one is not among them, and "none in this
+    project" is an answer, not a reading."""
+    table, _taken = readings(("tempo", ax.LogicError("gave up waiting for the tempo")),
+                             ("Mastering Assistant", "on"), ("note pad", "words"))
+    monkeypatch.setattr(views, "READINGS", table)
+    looked, _missing, _stopped = views.look(FakeLogic(), "Song", [], assistant=False)
+    assert looked.made == ["note pad"]
+
+
 # ---- what is left in a project that was open before (S4) ----
 
 class MixerLogic(FakeLogic):

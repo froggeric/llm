@@ -1,4 +1,7 @@
 import unicodedata
+from types import SimpleNamespace
+
+import pytest
 
 """The session's judgements, on stand-ins for Logic's windows (no Logic needed)."""
 from logicctl import session
@@ -185,3 +188,47 @@ def test_the_names_are_those_of_the_projects_logic_lists_as_open():
     handed_back = unicodedata.normalize("NFD", "/y/Τα μαύρα ρούχα.logicx")
     documents = [("/x/Song.logicx", False), ("", True), (handed_back, True)]
     assert session.document_names(documents) == ["Song", "Τα μαύρα ρούχα"]
+
+
+# ---- the close, and what Logic says of a project: only that is said ----
+
+
+def stand_in_for_the_close(monkeypatch, state):
+    """close_without_saving on a stand-in Logic that has the project as its first document. Logic
+    is asked to close it (the script comes back), says `state` of it afterwards, and time passes
+    only when slept."""
+    clock = Clock()
+    monkeypatch.setattr(session, "time", clock)
+    monkeypatch.setattr(session.ax, "time", clock)
+    asked = []
+    monkeypatch.setattr(session.ax, "apple", lambda script, seconds=None: asked.append(script) or (0, "", ""))
+    monkeypatch.setattr(session, "_answer_save_prompt", lambda logic, start: False)
+    monkeypatch.setattr(session, "open_state", lambda path: state)
+    return SimpleNamespace(documents=lambda: [("/x/Song.logicx", True)]), asked
+
+
+def test_a_close_ends_when_logic_says_the_project_is_closed(monkeypatch):
+    logic, asked = stand_in_for_the_close(monkeypatch, "closed")
+    assert session.close_without_saving(logic, "/x/Song.logicx") is None
+    assert len(asked) == 1 and "close document 1 saving no" in asked[0]
+
+
+def test_a_close_that_ends_without_logic_saying_the_project_is_closed_is_no_close(monkeypatch):
+    """`unknown` after the attempt is not "closed": the close fails, as it does while Logic keeps
+    listing the project. A failed close is said to be: the project may still be open."""
+    for state in ("unknown", "open"):
+        logic, _asked = stand_in_for_the_close(monkeypatch, state)
+        with pytest.raises(session.ax.LogicError, match="gave up waiting for the project to close"):
+            session.close_without_saving(logic, "/x/Song.logicx")
+
+
+def test_what_logic_says_of_a_project_comes_with_the_reason_when_it_does_not_say(monkeypatch):
+    answers = iter([([], "Logic did not answer in time"),
+                    ([("/x/Song.logicx", False)], None),
+                    ([("/x/Song.logicx", True)], None),
+                    ([], None), ([], None)])
+    monkeypatch.setattr(session, "open_documents", lambda: next(answers))
+    said = [session.asked_state("/x/Song.logicx") for _ in range(4)]
+    assert said == [("unknown", "Logic did not answer in time"), ("open", None), ("changed", None),
+                    ("closed", None)]
+    assert session.document_state("/x/Song.logicx") == "closed"

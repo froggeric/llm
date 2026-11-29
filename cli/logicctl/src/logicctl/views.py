@@ -147,6 +147,8 @@ class Looked:
     mastering_assistant: str | None = None
     note_pad: str | None = None
     volumes: dict[str, float | None] = field(default_factory=dict)
+    made: list[str] = field(default_factory=list)     # the readings that were made, by name: an
+    # answer ("none in this project") and a failed reading are none
 
 
 READINGS = (
@@ -160,7 +162,6 @@ READINGS = (
     ("note pad", note_pad, lambda looked, value: setattr(looked, "note_pad", value)),
     ("volumes", volumes, lambda looked, value: setattr(looked, "volumes", value)),
 )
-READING_NAMES = tuple(what for what, _take, _keep in READINGS)
 
 
 def stopped_by(logic, names) -> str | None:
@@ -199,6 +200,8 @@ def look(logic, name: str, labels: list[str], names: list[str] = (),
                 keep(looked, take(logic, name, labels) if what == "volumes" else take(logic, name))
             except Exception as e:             # noqa: BLE001 - named below, with its type: the others go on
                 missing.append("the %s not read (%s: %s)" % (what, type(e).__name__, str(e)[:120]))
+            else:
+                looked.made.append(what)
         stopped = stopped_by(logic, names)
         if stopped:
             missing += ["the %s not read (stopped: %s)" % (other, stopped) for other in left]
