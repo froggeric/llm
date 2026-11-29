@@ -66,8 +66,13 @@ def one_text(form: str) -> str:
 
 
 def same_path(one, other) -> bool:
-    """Whether two paths name one project: symbolic links resolved, and one Unicode form."""
-    return one_text(os.path.realpath(one)) == one_text(os.path.realpath(other))
+    """Whether two paths name one project: symbolic links resolved, one Unicode form, and one
+    letter case on a disk that does not tell cases apart (Logic may list a project under another
+    case than it was given in). What is not there can only be compared by name."""
+    try:
+        return os.path.samefile(os.path.realpath(one), os.path.realpath(other))
+    except OSError:
+        return one_text(os.path.realpath(one)) == one_text(os.path.realpath(other))
 
 
 def names_project(title: str, name: str) -> bool:
@@ -259,10 +264,11 @@ def _answer_save_prompt(logic, start: str) -> bool:
 
 
 def others_open(logic, path) -> list[str]:
-    """The projects, other than this one, that Logic has open without changes and that are files.
-    Logic's empty "Untitled" project is no file: not put back."""
+    """The projects, other than this one, that Logic has open without changes and that are project
+    folders (a `.logicx` is a folder). Logic's empty "Untitled" project is no folder on disk: not
+    put back."""
     return [p for p, changed in logic.documents()
-            if not changed and p and not same_path(p, path) and os.path.isfile(p)]
+            if not changed and p and not same_path(p, path) and os.path.isdir(p)]
 
 
 def open_project(logic, path) -> str:
@@ -337,6 +343,6 @@ def put_back(app: str | None) -> None:
 def reopen(paths: list[str]) -> None:
     """Open again, in the background, the projects that were open before ours replaced them."""
     for path in paths:
-        if os.path.isfile(path):
+        if os.path.isdir(path):                  # a project folder, where it still is
             subprocess.run(["open", "-g", "-a", "Logic Pro", path], check=False,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

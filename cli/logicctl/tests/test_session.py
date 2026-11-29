@@ -1,3 +1,4 @@
+import os
 import unicodedata
 from types import SimpleNamespace
 
@@ -142,6 +143,25 @@ def test_a_path_in_another_unicode_form_is_the_same_project(tmp_path):
     assert handed_back != str(given)
     assert session.same_path(given, handed_back)
     assert not session.same_path(given, tmp_path / "other.logicx")
+
+
+def test_a_path_in_another_letter_case_is_the_same_project(tmp_path):
+    """The disk does not tell letter cases apart: a project Logic lists under another case than it
+    was given in is the same project, and must not read as closed (the tool would open it a second
+    time, read it, press menus in it). A link to the folder names it too."""
+    given = tmp_path / "Song.logicx"
+    given.mkdir()
+    try:
+        assert os.path.samefile(given, tmp_path / "song.logicx")
+    except OSError:
+        pytest.skip("this disk tells letter cases apart")
+    assert session.same_path(given, tmp_path / "song.logicx")
+    assert not session.same_path(given, tmp_path / "Other.logicx")
+    link = tmp_path / "Link.logicx"
+    link.symlink_to(given, target_is_directory=True)
+    assert session.same_path(link, given)
+    gone = tmp_path / "Gone.logicx"                 # what is not there can only be compared by name
+    assert session.same_path(gone, gone) and not session.same_path(gone, tmp_path / "gone.logicx")
 
 
 def test_a_window_title_in_another_unicode_form_is_the_project_s():
@@ -289,3 +309,25 @@ def test_what_logic_says_of_a_project_comes_with_the_reason_when_it_does_not_say
     assert said == [("unknown", "Logic did not answer in time"), ("open", None), ("changed", None),
                     ("closed", None)]
     assert session.document_state("/x/Song.logicx") == "closed"
+
+
+# ---- other projects that were open before the run (S4): on real folders, no stand-in ----
+
+
+def test_projects_that_were_open_before_are_found_among_folders_and_opened_again(tmp_path, monkeypatch):
+    """A `.logicx` project is a folder, not a file. Logic puts a project that was open before out
+    of the way when the tool opens its own: the others are found again by their folder and opened
+    once more. Both functions run as they are, on folders made here. Not kept: the project of the
+    run itself, a project with unsaved changes, Logic's never-saved project, and a plain file."""
+    mine, other = tmp_path / "Mine.logicx", tmp_path / "Other.logicx"
+    other.mkdir()
+    (other / "ProjectData").write_bytes(b"")
+    listed = [(str(other), False), (str(mine), False), (str(tmp_path / "Changed.logicx"), True),
+              ("", False), (str(other / "ProjectData"), False)]
+    logic = SimpleNamespace(documents=lambda: listed)
+    assert session.others_open(logic, mine) == [str(other)]
+
+    opened = []
+    monkeypatch.setattr(session.subprocess, "run", lambda args, **options: opened.append(args))
+    session.reopen([str(other), str(tmp_path / "Gone.logicx"), str(other / "ProjectData")])
+    assert opened == [["open", "-g", "-a", "Logic Pro", str(other)]]
