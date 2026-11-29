@@ -69,6 +69,13 @@ def same_path(one, other) -> bool:
     return one_text(os.path.realpath(one)) == one_text(os.path.realpath(other))
 
 
+def names_project(title: str, name: str) -> bool:
+    """Whether a window title is the project's: the name alone, or "<name> - <what is shown>",
+    in one Unicode form (macOS hands a title back in the other form than the name was given in)."""
+    title, name = one_text(title), one_text(name)
+    return title == name or title.startswith(name + " - ")
+
+
 def project_window(logic, name: str):
     """The window of project <name>: its title is "<name> - <what is shown>"."""
     name = one_text(name)

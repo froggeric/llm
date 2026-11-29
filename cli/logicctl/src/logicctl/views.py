@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import ax
-from .session import project_window
+from .session import names_project, one_text, project_window
 
 NOTE_PADS_MENU = "View>Note Pads"
 MIXER_MENU = "Window>Open Mixer"
@@ -42,7 +42,7 @@ def assistant_power(window):
 
 def assistant_window(logic, name: str):
     for window in logic.windows():
-        if window.title == name or window.title.startswith(name + " - "):
+        if names_project(window.title, name):
             continue
         if assistant_button(window) is not None and assistant_power(window) is not None:
             return window
@@ -95,10 +95,20 @@ def _text_fields(element, acc=None):
     return acc
 
 
+def mixer_window(logic, name: str):
+    """The project's Mixer window, "<name> - Mixer: <tab>": in either Unicode form, and the
+    project's own only behind "<name> - " (a project `aloha` is not `aloha-oe`)."""
+    name = one_text(name)
+    for window in logic.windows():
+        title = one_text(window.title)
+        if title.startswith(name + " - ") and "Mixer" in title[len(name) + 3:]:
+            return window
+    return None
+
+
 def mixer_volumes(logic, name: str) -> dict[str, float | None] | None:
     """Channel name -> the dB its volume display reads, from the Mixer; None while there is none."""
-    window = next((w for w in logic.windows()
-                   if (w.title or "").startswith(name) and "Mixer" in (w.title or "")), None)
+    window = mixer_window(logic, name)
     if window is None:
         return None
     volumes, last = {}, None
