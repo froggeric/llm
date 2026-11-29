@@ -63,19 +63,45 @@ def locators(logic, name: str) -> str:
 
 
 def assistant_button(window):
+    """The window's Reanalyze (or Analyze) check box: what tells a Mastering Assistant window.
+    It is there at every look, where the on/off control is a check box only for the window's
+    first seconds (as recorded in Logic Pro 13.0 (7801) on 2026-11-29)."""
     return ax.find(window, role="AXCheckBox",
                    where=lambda e: e.description.startswith(("Reanalyze", "Analyze")))
 
 
 def assistant_power(window):
+    """The plug-in's on/off control while it is a check box, described "bypass" (a small b):
+    there only for the window's first seconds. "Bypass", with a capital B, is another control."""
     return ax.find(window, role="AXCheckBox", prefix="bypass")
 
 
+def assistant_state(window) -> str | None:
+    """'on' or 'off' as the Mastering Assistant window shows it; None when it does not show the
+    on/off. As recorded in Logic Pro 13.0 (7801) on 2026-11-29: the control described "bypass" is
+    a check box with the value 1 (on) or 0 (off) only for the window's first seconds, then a
+    button with no value. Reanalyze is enabled while the plug-in is on, and disabled while it is
+    off and while an analysis runs. So a value decides; with none, Reanalyze enabled is on; with
+    none and Reanalyze disabled nothing is said here (off, or still analysing)."""
+    box = assistant_power(window)
+    value = box.get("AXValue") if box is not None else None
+    if value == 1:
+        return "on"
+    if value == 0:
+        return "off"
+    button = assistant_button(window)
+    if button is not None and button.get("AXEnabled"):
+        return "on"
+    return None
+
+
 def assistant_window(logic, name: str):
+    """The Mastering Assistant window the menu opened, known by its Reanalyze check box alone
+    (not by its title: that is the name of the output the plug-in is on)."""
     for window in logic.windows():
         if names_project(window.title, name):
             continue
-        if assistant_button(window) is not None and assistant_power(window) is not None:
+        if assistant_button(window) is not None:
             return window
     return None
 
@@ -91,27 +117,57 @@ def close_button(window):
     return ax.find(window, role="AXButton", prefix="close")
 
 
+def _left_open(message: str, title: str) -> ax.LogicError:
+    """The error of a window the tool opened and could not close. `left_open` names it by its
+    title, so that the check for foreign windows does not call it a window the tool did not open."""
+    error = ax.LogicError(message)
+    error.left_open = [title]
+    return error
+
+
 def close_window(logic, window) -> None:
     """Close a window the tool opened, with that window's own close button (the callers see to it
-    that it is never the project's window). A window without a close button is left open, and a
-    LogicError names it."""
+    that it is never the project's window). A window without a close button, or that does not
+    close, is left open, and a LogicError names it as the tool's own (`_left_open`)."""
     title = window.title
     button = close_button(window)
     if button is None:
-        raise ax.LogicError("the %s window has no close button: it was left open" % title)
+        raise _left_open("the %s window has no close button: it was left open" % title, title)
     button.perform("AXPress")
-    ax.wait_for(lambda: all(w.title != title for w in logic.windows()) or None,
-                "the %s window to close" % title, 10)
+    try:
+        ax.wait_for(lambda: all(w.title != title for w in logic.windows()) or None,
+                    "the %s window to close" % title, 10)
+    except ax.LogicError as e:
+        raise _left_open(str(e), title) from e
+
+
+def _open_assistant(logic, name: str, project) -> str | None:
+    """Open the Mastering Assistant window with the menu, read it, and close it: its state, or
+    None when it does not show the on/off."""
+    logic.click_menu(ASSISTANT_MENU, project)
+    window = ax.wait_for(lambda: assistant_window(logic, name), "the Mastering Assistant window", 20)
+    try:
+        return assistant_state(window)
+    finally:
+        close_window(logic, window)
 
 
 def mastering_assistant(logic, name: str) -> str:
-    """'on' or 'off': the Mastering Assistant of the Stereo Out, as its window shows it."""
-    logic.click_menu(ASSISTANT_MENU, in_front(logic, name))
-    window = ax.wait_for(lambda: assistant_window(logic, name), "the Mastering Assistant window", 20)
-    try:
-        return "on" if assistant_power(window).get("AXValue") == 1 else "off"
-    finally:
-        close_window(logic, window)
+    """'on' or 'off': the Mastering Assistant of the Stereo Out, as its window shows it.
+
+    The window is known by its Reanalyze check box and read as soon as it is there, while its
+    on/off control still has a value (`assistant_state`). When it has none and Reanalyze is
+    disabled (the plug-in is off, or still analysing), the window is closed and opened once more:
+    a fresh window shows the control with a value in its first seconds. When it shows none then
+    either, nothing is said: a LogicError, and the line reads "not read (…)". No menu is pressed
+    unless the project's window is the one in front."""
+    state = _open_assistant(logic, name, in_front(logic, name))
+    if state is None:
+        state = _open_assistant(logic, name, in_front(logic, name))
+    if state is None:
+        raise ax.LogicError("the on/off is not shown: Reanalyze is disabled and the control has "
+                            "no value (off, or still analysing)")
+    return state
 
 
 def text_area(window):
@@ -227,6 +283,8 @@ class Looked:
     # answer ("none in this project") and a failed reading are none
     notes: list[str] = field(default_factory=list)    # what a reading had to leave as it found it,
     # each said in a line of `look`; the exit is 1 then
+    unclosed: list[str] = field(default_factory=list)  # windows the tool opened and could not
+    # close, by title: they stop the reading, named as the tool's own
 
 
 READINGS = (
@@ -242,15 +300,21 @@ READINGS = (
 )
 
 
-def stopped_by(logic, names) -> str | None:
+def stopped_by(logic, names, own=()) -> str | None:
     """S3, after a reading or after the close: why the tool stops, or None when it may go on.
     `names`: the projects whose windows are not strangers (`session.stranger`). Nothing is pressed
-    in that window. A check that itself fails stops the tool too, and says so."""
+    in that window. `own`: windows the tool opened and could not close, by title: they stop the
+    tool too, and are named as the tool's own. A check that itself fails stops the tool too, and
+    says so."""
     try:
         window = stranger(logic, names)
     except Exception as e:                  # noqa: BLE001 - nothing can be said about Logic's windows
         return "the windows could not be checked (%s: %s)" % (type(e).__name__, str(e)[:120])
-    return "a window the tool did not open is on screen (%s)" % window if window else None
+    if not window:
+        return None
+    if any(window == title or window.startswith(title + ": ") for title in own):
+        return "a window the tool opened could not be closed (%s)" % window
+    return "a window the tool did not open is on screen (%s)" % window
 
 
 def look(logic, name: str, labels: list[str], names: list[str] = (),
@@ -260,8 +324,9 @@ def look(logic, name: str, labels: list[str], names: list[str] = (),
 
     One reading failing does not stop the others. After each reading the windows are looked at
     (S3): a window the tool did not open stops the reading, and the readings not taken yet are
-    among the failures, with that reason. `names`: the projects that were open before the run,
-    whose windows are no stranger, as in the check that precedes the run.
+    among the failures, with that reason. So does a window the tool itself opened and could not
+    close (`Looked.unclosed`), named as the tool's own. `names`: the projects that were open
+    before the run, whose windows are no stranger, as in the check that precedes the run.
 
     `assistant` is False when the project's file shows no Mastering Assistant on the Stereo Out.
     The menu that shows it would switch it on, a change to a project the user has open, so it is
@@ -279,9 +344,10 @@ def look(logic, name: str, labels: list[str], names: list[str] = (),
                      else take(logic, name))
             except Exception as e:             # noqa: BLE001 - named below, with its type: the others go on
                 missing.append("the %s not read (%s: %s)" % (what, type(e).__name__, str(e)[:120]))
+                looked.unclosed += [t for t in getattr(e, "left_open", ()) if t not in looked.unclosed]
             else:
                 looked.made.append(what)
-        stopped = stopped_by(logic, names)
+        stopped = stopped_by(logic, names, looked.unclosed)
         if stopped:
             missing += ["the %s not read (stopped: %s)" % (other, stopped) for other in left]
             return looked, missing, stopped

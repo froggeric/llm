@@ -125,15 +125,11 @@ def test_a_project_does_not_read_the_mixer_of_a_project_whose_name_starts_with_i
 
 def test_the_assistant_window_is_never_the_project_s_own_window_whatever_its_form():
     """The project's window is passed over in either Unicode form; the Mastering Assistant's is
-    the other one with its two check boxes."""
-
-    def with_checks(title):
-        return El("AXWindow", "", title, None, El("AXCheckBox", "Analyze"), El("AXCheckBox", "bypass"))
-
+    the other one, known by its Reanalyze check box alone (see the recorded shapes below)."""
     name = "Τα μαύρα ρούχα"
-    own = with_checks(unicodedata.normalize("NFD", name + " - Tracks"))
-    assistant = with_checks("Mastering Assistant")
-    assert views.assistant_window(FakeLogic(own, assistant), name) is assistant
+    own = El("AXWindow", "", unicodedata.normalize("NFD", name + " - Tracks"), None, El("AXCheckBox", "Reanalyze"))
+    assistant = El("AXDialog", "", "Stereo Out", None, El("AXCheckBox", "Reanalyze"))
+    assert views.assistant_window(WithMainWindow(own, assistant), name) is assistant
 
 
 # ---- the reading as a whole: when it stops (S3) ----
@@ -607,3 +603,121 @@ def test_look_names_what_a_reading_could_not_find_and_does_not_count_it_as_made(
     assert missing == ["the chords and key not read (LogicError: %s)" % CHORD_TRACK_NOT_SHOWN,
                        "the tempo not read (LogicError: %s)" % TEMPO_NOT_SHOWN,
                        "the locators not read (LogicError: %s)" % CYCLE_NOT_SHOWN]
+
+
+# ---- the Mastering Assistant window, as Logic Pro 13.0 (7801) showed it on 2026-11-29 ----
+
+ASSISTANT_WORDS = "View: Mastering Assistant Stereo Out"
+AT_OWN_WINDOW = "a window the tool opened could not be closed (%s)" % ("Stereo Out: " + ASSISTANT_WORDS)
+NO_CLOSE_BUTTON = "the Stereo Out window has no close button: it was left open"
+
+
+def assistant_form(power, reanalyze_enabled, button="Reanalyze", bypass=None, close=None):
+    """The Mastering Assistant window in one of the two forms Logic Pro 13.0 (7801) showed on
+    2026-11-29: an AXDialog titled "Stereo Out", whose words are "View: Mastering Assistant
+    Stereo Out". In it: an AXCheckBox described "Reanalyze" (or "Analyze"), enabled while the
+    plug-in is on and disabled while it is off; the plug-in's on/off control, described "bypass":
+    `power` is a number for the AXCheckBox of the window's first seconds (1.0 on, 0.0 off), or
+    None for the AXButton it becomes (no value, an empty title, no children); another AXCheckBox,
+    "Bypass" with a capital B and the subrole AXToggle, which is another control (`bypass`: its
+    value); and, given `close`, the close button (an AXButton described "close"), which calls it
+    when pressed."""
+    on_off = El("AXCheckBox", "bypass", value=power) if power is not None else El("AXButton", "bypass")
+    other = El("AXCheckBox", "Bypass", value=bypass)
+    other.subrole = "AXToggle"
+    reanalyze = El("AXCheckBox", button)
+    reanalyze.enabled = reanalyze_enabled
+    kids = [El("AXStaticText", "", "", ASSISTANT_WORDS), reanalyze, on_off, other]
+    return El("AXDialog", "", "Stereo Out", None, *(kids + [Button("close", close)] if close else kids))
+
+
+class AssistantLogic(WithMainWindow):
+    """Logic with a project whose Mastering Assistant is on its Stereo Out. Mix › Mastering
+    Assistant… opens the Mastering Assistant window: each press shows the next of `forms` (the last
+    stays). A form is a function of the window's close action, and answers the window."""
+
+    def __init__(self, *forms):
+        super().__init__(OWN, main=OWN)
+        self.forms, self.shown, self.closed = list(forms), [], []
+
+    def windows(self):
+        return [OWN, *self.shown]
+
+    def click_menu(self, path, window=None):
+        WithMainWindow.click_menu(self, path, window)
+        shown = self.shown
+
+        def close():
+            self.closed.append("Stereo Out")
+            shown.remove(new)
+
+        new = (self.forms.pop(0) if len(self.forms) > 1 else self.forms[0])(close)
+        shown.append(new)
+
+
+@pytest.mark.parametrize("power, reanalyze_enabled, said", [
+    (1.0, True, "on"), (0.0, False, "off"),         # the check box of the window's first seconds
+    (None, True, "on")])                            # the button it becomes: no value, Reanalyze enabled
+def test_the_assistant_is_read_at_once_from_its_check_box_or_from_reanalyze(monkeypatch, power, reanalyze_enabled,
+                                                                            said):
+    """Both forms, as recorded: the window is found by its Reanalyze check box, read as soon as it
+    is there, and closed. One opening."""
+    monkeypatch.setattr(ax, "time", Clock())
+    logic = AssistantLogic(lambda close: assistant_form(power, reanalyze_enabled, close=close))
+    assert views.mastering_assistant(logic, "Song") == said
+    assert (logic.pressed, logic.closed, logic.shown) == ([(ASSISTANT_MENU, OWN)], ["Stereo Out"], [])
+
+
+def test_the_assistant_window_is_known_by_analyze_too(monkeypatch):
+    """The check box is described "Reanalyze" or "Analyze"."""
+    logic = AssistantLogic(lambda close: assistant_form(0.0, False, button="Analyze", close=close))
+    assert views.mastering_assistant(logic, "Song") == "off"
+    assert len(logic.pressed) == 1
+
+
+@pytest.mark.parametrize("power, said", [(0.0, "off"), (1.0, "on")])
+def test_with_no_value_and_reanalyze_disabled_the_window_is_opened_once_more(monkeypatch, power, said):
+    """The control has no value and Reanalyze is disabled: the plug-in is off, or an analysis runs.
+    The window is closed and opened once more with the same menu; a fresh window shows the control
+    with a value in its first seconds."""
+    monkeypatch.setattr(ax, "time", Clock())
+    logic = AssistantLogic(lambda close: assistant_form(None, False, close=close),
+                           lambda close: assistant_form(power, False, close=close))
+    assert views.mastering_assistant(logic, "Song") == said
+    assert (logic.pressed, logic.closed, logic.shown) == (
+        [(ASSISTANT_MENU, OWN)] * 2, ["Stereo Out"] * 2, [])
+
+
+def test_when_the_on_off_is_shown_neither_time_the_reading_is_not_read(monkeypatch):
+    """Still no value the second time: nothing is said of on or off. Both windows are closed."""
+    monkeypatch.setattr(ax, "time", Clock())
+    logic = AssistantLogic(lambda close: assistant_form(None, False, close=close))
+    with pytest.raises(ax.LogicError, match="the on/off is not shown"):
+        views.mastering_assistant(logic, "Song")
+    assert (logic.pressed, logic.closed, logic.shown) == (
+        [(ASSISTANT_MENU, OWN)] * 2, ["Stereo Out"] * 2, [])
+
+
+def test_the_other_bypass_check_box_is_not_the_plug_in_s_on_off(monkeypatch):
+    """Another AXCheckBox, "Bypass" with a capital B and the subrole AXToggle, is another control:
+    a value of its own does not make the plug-in on. Here the control has no value and Reanalyze
+    is disabled, so the window is opened once more."""
+    monkeypatch.setattr(ax, "time", Clock())
+    logic = AssistantLogic(lambda close: assistant_form(None, False, bypass=1.0, close=close),
+                           lambda close: assistant_form(0.0, False, close=close))
+    assert views.mastering_assistant(logic, "Song") == "off"
+    assert len(logic.pressed) == 2
+
+
+def test_a_mastering_assistant_window_the_tool_cannot_close_stops_the_reading_named_as_the_tool_s_own(monkeypatch):
+    """The tool opened the window and could not close it. It stops the reading, as a window that
+    is still there does, and the reason names it as the tool's own: not "a window the tool did not
+    open". The readings after it are not taken."""
+    monkeypatch.setattr(views, "READINGS", [row for row in views.READINGS
+                                            if row[0] in ("Mastering Assistant", "volumes")])
+    logic = AssistantLogic(lambda close: assistant_form(1.0, True))
+    looked, missing, stopped = views.look(logic, "Song", [])
+    assert missing == ["the Mastering Assistant not read (LogicError: %s)" % NO_CLOSE_BUTTON,
+                       "the volumes not read (stopped: %s)" % AT_OWN_WINDOW]
+    assert (stopped, looked.unclosed, looked.made) == (AT_OWN_WINDOW, ["Stereo Out"], [])
+    assert logic.pressed == [(ASSISTANT_MENU, OWN)]

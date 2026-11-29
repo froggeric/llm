@@ -222,7 +222,7 @@ def stand_in_for_logic(monkeypatch, was_open, missing=(), stopped=None, stranger
         return ("open" if was_open else "closed"), None
 
     monkeypatch.setattr(session, "asked_state", asked_state, raising=False)
-    monkeypatch.setattr(views, "stopped_by", lambda logic, names: stranger)
+    monkeypatch.setattr(views, "stopped_by", lambda logic, names, own=(): stranger)
 
     def look(logic, name, labels, names=(), assistant=True):
         if seen is not None:
@@ -841,6 +841,41 @@ def test_a_window_of_a_project_that_was_not_open_before_stops_the_reading(monkey
     # the window is still there after the close, and is named again there (the double "stopped" is deferred)
     assert last.startswith("RESULT Song: stopped, %s" % at)
     assert last.endswith("; nothing is open; not read: locators, Mastering Assistant, note pad, volumes")
+
+
+AT_OWN_WINDOW = "a window the tool opened could not be closed (Stereo Out: View: Mastering Assistant Stereo Out)"
+NO_CLOSE_BUTTON = "the Stereo Out window has no close button: it was left open"
+
+
+def test_a_window_the_tool_opened_and_could_not_close_is_named_as_the_tool_s_own_once_the_project_is_closed(
+        monkeypatch, capsys, tmp_path):
+    """After the close the windows are looked at again. A Mastering Assistant window the tool
+    could not close is still there (the project was open before the run): it stops the run, and
+    the reason names it as the tool's own, not "a window the tool did not open"."""
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    stand_in_for_logic(monkeypatch, was_open=True,
+                       missing=["the note pad not read (LogicError: %s)" % NO_CLOSE_BUTTON])
+    stand_in = views.look
+
+    def look(*args, **options):
+        looked, missing, stopped = stand_in(*args, **options)
+        looked.unclosed = ["Stereo Out"]         # as the reading notes a window it could not close
+        return looked, missing, stopped
+
+    monkeypatch.setattr(views, "look", look)
+    monkeypatch.setattr(views, "stopped_by", REAL_STOPPED_BY)
+    monkeypatch.setattr(session, "connect", lambda: WindowsInLogic(
+        [("Stereo Out", ["View: Mastering Assistant Stereo Out"])]))
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert "note pad: not read (LogicError: %s)" % NO_CLOSE_BUTTON in lines
+    assert lines[-3:] == ["stopped: %s" % AT_OWN_WINDOW, "left open: it was open before",
+                          "RESULT Song: read in Logic, then stopped, %s; it is still open, as it was; "
+                          "not read: note pad" % AT_OWN_WINDOW]
+    assert cli.main(["look", str(tmp_path / "Song.logicx"), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert (payload["stopped"], payload["unclosed_windows"]) == (AT_OWN_WINDOW, ["Stereo Out"])
 
 
 # ---- say only what Logic said ----

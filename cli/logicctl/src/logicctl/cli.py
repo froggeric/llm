@@ -346,7 +346,7 @@ def _look_payload(path: Path, looked: views.Looked, missing: list[str], still_op
             "locators": looked.locators, "mastering_assistant": looked.mastering_assistant,
             "note_pad": looked.note_pad or None, "volumes": looked.volumes, "not_read": missing,
             "still_open": still_open, "bundle_unchanged": unchanged, "stopped": stopped or stopped_after,
-            "result": result, "left": list(looked.notes),
+            "result": result, "left": list(looked.notes), "unclosed_windows": list(looked.unclosed),
             "not_done": [{"what": what, "why": why} for what, why in not_done]}
 
 
@@ -427,7 +427,7 @@ def _look(args, path: Path, name: str, found: Project, names: list[str], was_ope
                     session.close_without_saving(logic, path)
             except Exception as e:                         # noqa: BLE001 - recorded, not raised: the lines print
                 close_failed = _why(e)
-            stopped_after = views.stopped_by(logic, [*names, name])   # S3, once the project is closed
+            stopped_after = views.stopped_by(logic, [*names, name], looked.unclosed)   # S3, once closed
             try:
                 session.reopen(others)
             except Exception as e:                         # noqa: BLE001 - said in the lines: the readings are kept
