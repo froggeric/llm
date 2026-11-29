@@ -68,6 +68,20 @@ MCP server; a macOS launchd job keeps it running.
 
 ---
 
+## 🎚️ logicctl — Logic Pro projects for your agent
+
+A command-line tool that lets a coding agent (or you, in a terminal) look at Logic Pro projects
+and change them safely. `logicctl status` says what Logic has open, `logicctl show <project>`
+reads a project from its file in under a second (tracks, faders, plug-ins, tempo, note pad,
+missing files), and `logicctl look <project>` opens it in Logic, reads what its interface shows,
+and closes it without saving. Nothing of yours is clicked or saved behind your back: a project
+with unsaved changes makes it refuse. macOS, Logic Pro 13.0.
+
+➡️ [`cli/logicctl/README.md`](./cli/logicctl/README.md)
+· design: [`DESIGN.md`](./cli/logicctl/docs/DESIGN.md)
+
+---
+
 ## 🧠 Claude Code skills
 
 Drop-in skills for Claude Code (copy a folder into your skills directory):
@@ -78,6 +92,8 @@ Drop-in skills for Claude Code (copy a folder into your skills directory):
   bumps, changelog, and documentation sync.
 - **`agentic-translation`** — an agentic workflow for translating documents of
   5K+ words with consistency across passes.
+- **`logic`** — looks at Logic Pro projects through `logicctl`, and never touches a project
+  Logic holds with unsaved changes.
 
 ➡️ [`claude/skills/`](./claude/skills/)
 
@@ -128,5 +144,6 @@ froggeric/llm
 │   └── searxng/       # local web-search MCP server
 ├── claude/skills/     # Claude Code skills: prompt-enhancer, versioning, translation
 ├── prompts/coding/    # curated prompt templates
-└── benchmark/vlm/     # open-weights VLM benchmark + reports
+├── benchmark/vlm/     # open-weights VLM benchmark + reports
+└── cli/logicctl/      # Logic Pro project tooling: a Python CLI (look at a project today)
 ```
