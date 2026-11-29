@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import sys
 from pathlib import Path
@@ -22,15 +21,12 @@ def _why(e) -> str:
     return "%s: %s" % (type(e).__name__, str(e)[:160])
 
 
-@contextlib.contextmanager
-def _touching_logic():
-    """Around the part of a command that touches Logic, for main()'s last line of defence."""
+def _touching_from_here() -> None:
+    """Said before the first call that may touch Logic. It stays said until the run has printed
+    its own last line (`_emit`), wherever it dies before that: main() then says what may still
+    be open. It is not taken back on the way out of a guarded part: the run has not spoken yet."""
     global _touching
     _touching = True
-    try:
-        yield
-    finally:
-        _touching = False
 
 
 def _level(db) -> str:
@@ -42,11 +38,13 @@ def _tempo(bpm) -> str:
 
 
 def _emit(lines: list[str], payload: dict, as_json: bool, code: int) -> int:
+    global _touching
     if as_json:
         print(json.dumps(payload, ensure_ascii=False, indent=1, default=str))
     else:
         for line in lines:
             print(line)
+    _touching = False             # the run has printed its own last line, which says what is still open
     return code
 
 
@@ -235,18 +233,24 @@ def _nothing_read(missing: list[str]) -> bool:
 
 MAY_BE_OPEN = "it may still be open in Logic (close it with \"Don't Save\")"
 STILL_CHANGED = "it is still open, but Logic counts it as changed; nothing was saved"
+NOT_SAID = "Logic does not say whether the project is still open"
 
 
 def _bundle_note(unchanged: bool) -> str:
     return "; the bundle is unchanged" if unchanged else "; WARNING: files of the bundle changed"
 
 
-def _ending(was_open: bool, after: str, unchanged: bool, close_failed: str | None = None) -> tuple[str, str]:
+def _ending(was_open: bool, after: str, unchanged: bool, close_failed: str | None = None,
+            unsaid: str | None = None) -> tuple[str, str]:
     """(the line that says what became of the project, what the RESULT line says is still open),
     from what Logic answers of the project once the run is over (`session.document_state`).
     "As it was" is said only of a project that was open before, is still open, and that Logic
     does not count as changed. A project the tool opened is still open, or whose close failed:
-    it may still be open, and the person at the screen is told what to do."""
+    it may still be open, and the person at the screen is told what to do. `unsaid`: why Logic
+    could not be asked: then nothing is said of what is open, only that."""
+    if unsaid:
+        line = NOT_SAID + " (%s)" % unsaid + ("; the close failed (%s)" % close_failed if close_failed else "")
+        return line + _bundle_note(unchanged), NOT_SAID
     if not was_open and (close_failed or after in ("open", "changed")):
         line = MAY_BE_OPEN + ("; the close failed (%s)" % close_failed if close_failed else "")
         return line + _bundle_note(unchanged), MAY_BE_OPEN
@@ -265,10 +269,10 @@ def _has_assistant(project: Project) -> bool:
 
 def render_look(name: str, looked: views.Looked, missing: list[str], *, ending: tuple[str, str],
                 stopped: str | None = None, stopped_after: str | None = None,
-                note_pad: bool = False) -> list[str]:
+                not_done: list[tuple[str, str]] = (), note_pad: bool = False) -> list[str]:
     """The lines of `look` after its first. `ending`: what became of the project and what is still
     open (`_ending`). `stopped`: why the reading stopped (S3); `stopped_after`: a window found
-    once the project was closed."""
+    once the project was closed. `not_done`: (what could not be done after the readings, why)."""
     lines = []
     failed = _failed(missing, "chords and key")
     if failed:
@@ -298,9 +302,13 @@ def render_look(name: str, looked: views.Looked, missing: list[str], *, ending: 
     for why in (stopped, stopped_after):
         if why:
             lines.append("stopped: %s" % why)
+    for what, why in not_done:
+        lines.append("not done: %s (%s)" % (what, why))
     left, state = ending
     lines.append(left)
     tail = "; not read: " + ", ".join(m[4:].split(" not read")[0] for m in missing) if missing else ""
+    if not_done:
+        tail += "; not done: " + ", ".join(what for what, _why in not_done)
     lines.append("RESULT %s: %s; %s%s" % (name, _read_or_stopped(stopped, stopped_after), state, tail))
     return lines
 
@@ -313,13 +321,14 @@ def _read_or_stopped(stopped: str | None, stopped_after: str | None) -> str:
 
 def _look_payload(path: Path, looked: views.Looked, missing: list[str], still_open: bool,
                   unchanged: bool, stopped: str | None = None, stopped_after: str | None = None,
-                  result: str | None = None) -> dict:
+                  result: str | None = None, not_done: list[tuple[str, str]] = ()) -> dict:
     return {"command": "look", "logicctl": __version__, "path": str(path), "name": path.stem,
             "chords": views.chord_count(looked.chords), "key": looked.key, "tempo": looked.tempo,
             "locators": looked.locators, "mastering_assistant": looked.mastering_assistant,
             "note_pad": looked.note_pad or None, "volumes": looked.volumes, "not_read": missing,
             "still_open": still_open, "bundle_unchanged": unchanged, "stopped": stopped or stopped_after,
-            "result": result}
+            "result": result,
+            "not_done": [{"what": what, "why": why} for what, why in not_done]}
 
 
 def cmd_look(args) -> int:
@@ -342,8 +351,8 @@ def cmd_look(args) -> int:
     name = path.stem
     print(_look_head(name, launching=not state.running),          # S9: said before Logic is touched
           file=sys.stderr if args.json else sys.stdout, flush=True)
-    with _touching_logic():
-        return _look(args, path, name, found)
+    _touching_from_here()
+    return _look(args, path, name, found)
 
 
 def _look_head(name: str, launching: bool) -> str:
@@ -361,6 +370,7 @@ def _look(args, path: Path, name: str, found: Project) -> int:
     was_open, opening, others, failure, close_failed = False, False, [], None, None
     looked, missing = views.Looked(), []
     stopped = stopped_after = None
+    not_done: list[tuple[str, str]] = []            # (what could not be done once the readings were over, why)
     try:                                                   # the calls made before the project is opened
         before = session.bundle_digest(path)
         front = session.frontmost()
@@ -384,16 +394,28 @@ def _look(args, path: Path, name: str, found: Project) -> int:
             except Exception as e:                         # noqa: BLE001 - recorded, not raised: the lines print
                 close_failed = _why(e)
             stopped_after = views.stopped_by(logic, name)  # S3, once the project is closed
-            session.reopen(others)
-            session.put_back(front)
-    after = session.document_state(path)            # Logic is asked again what it has open
+            try:
+                session.reopen(others)
+            except Exception as e:                         # noqa: BLE001 - said in the lines: the readings are kept
+                not_done.append(("the projects that were open before were not opened again", _why(e)))
+            try:
+                session.put_back(front)
+            except Exception as e:                         # noqa: BLE001 - said in the lines: the readings are kept
+                not_done.append(("%s was not put back in front" % (front or "the app in front"), _why(e)))
+    unsaid = None
+    try:
+        after = session.document_state(path)        # Logic is asked again what it has open
+    except Exception as e:                         # noqa: BLE001 - said in the lines: the readings are kept
+        after, unsaid = "unknown", _why(e)
     still_open = after in ("open", "changed")
     try:
         unchanged = before is None or session.bundle_digest(path) == before
     except Exception:                               # noqa: BLE001 - the bundle cannot be compared: a warning
         unchanged = before is None
     if failure:
-        if still_open or close_failed:
+        if unsaid:
+            where = NOT_SAID + " (%s)" % unsaid
+        elif still_open or close_failed:
             # open was never called, or the project was open before: Logic's project, not the tool's
             where = "it is still open" if was_open or not opening else MAY_BE_OPEN
         else:
@@ -403,19 +425,23 @@ def _look(args, path: Path, name: str, found: Project) -> int:
         lines = [where + _bundle_note(unchanged)]
         if stopped_after:                                 # S3: the window is named, nothing was read or not
             lines.append("stopped: %s" % stopped_after)
+        for what, why in not_done:
+            lines.append("not done: %s (%s)" % (what, why))
         lines.append("RESULT %s: nothing was read (%s)%s" % (
             name, failure, "; stopped, %s" % stopped_after if stopped_after else ""))
         return _emit(lines,
                      {"name": name, "error": "nothing was read", "detail": failure, "stopped": stopped_after,
-                      "still_open": still_open, "bundle_unchanged": unchanged}, args.json, EXIT_NOTHING)
-    ending = _ending(was_open, after, unchanged, close_failed)
+                      "still_open": still_open, "bundle_unchanged": unchanged,
+                      "not_done": [{"what": what, "why": why} for what, why in not_done]}, args.json, EXIT_NOTHING)
+    ending = _ending(was_open, after, unchanged, close_failed, unsaid)
     lines = render_look(name, looked, missing, ending=ending, stopped=stopped, stopped_after=stopped_after,
-                        note_pad=args.note_pad)
+                        not_done=not_done, note_pad=args.note_pad)
     code = (EXIT_NOTHING if _nothing_read(missing) else
-            EXIT_PARTLY if missing or not unchanged or stopped or stopped_after
+            EXIT_PARTLY if missing or not unchanged or stopped or stopped_after or not_done
             or ending[1] != ("it is still open, as it was" if was_open else "nothing is open") else EXIT_OK)
     return _emit(lines,
-                 _look_payload(path, looked, missing, still_open, unchanged, stopped, stopped_after, ending[1]),
+                 _look_payload(path, looked, missing, still_open, unchanged, stopped, stopped_after, ending[1],
+                               not_done),
                  args.json, code)
 
 

@@ -488,19 +488,81 @@ def test_any_other_exception_still_ends_with_a_result_line_and_exits_two(monkeyp
     assert capsys.readouterr().out == "RESULT: nothing was done (RuntimeError: boom)\n"
 
 
-def test_the_last_line_of_defence_says_when_logic_may_be_left_with_something_open(monkeypatch, capsys, tmp_path):
+# ---- main()'s last line of defence, and readings kept when a later call fails ----
+
+MAY_STILL = "Logic may still have %s open: look at Logic, and close it with \"Don't Save\" if it is."
+NOT_SAID = "Logic does not say whether the project is still open"
+
+
+def test_the_last_line_of_defence_names_what_may_still_be_open_however_late_a_command_dies(
+        monkeypatch, capsys, tmp_path):
+    """The flag that says Logic was being touched stays set until the run has printed its own
+    last line. A command that dies outside its guards, here while rendering, after the readings
+    and the close, still has the line; it is asserted whole (the first line has "open" too)."""
     (tmp_path / "Song.logicx").mkdir()
     monkeypatch.setattr(cli, "read_project", lambda path: a_project())
     stand_in_for_logic(monkeypatch, was_open=False)
 
-    def dies(app):
+    def dies(*args, **options):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(session, "put_back", dies)
-    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 2
+    monkeypatch.setattr(cli, "render_look", dies)
+    project = str(tmp_path / "Song.logicx")
+    assert cli.main(["look", project]) == 2
+    assert capsys.readouterr().out.splitlines() == [
+        HEAD, "RESULT: nothing was done (RuntimeError: boom)", MAY_STILL % project]
+
+
+def test_the_line_of_defence_is_not_said_once_a_run_has_said_its_own_last_line(monkeypatch, capsys, tmp_path):
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    stand_in_for_logic(monkeypatch, was_open=False)
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "RESULT Song: read in Logic; nothing is open"
+
+    def dies(args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(cli, "cmd_status", dies)              # a later run, one that touches nothing
+    assert cli.main(["status"]) == 2
+    assert capsys.readouterr().out == "RESULT: nothing was done (RuntimeError: boom)\n"
+
+
+def test_readings_are_kept_when_logic_cannot_be_asked_afterwards_what_it_has_open(monkeypatch, capsys, tmp_path):
+    """The question after the close is guarded like the calls around it: what was read is printed,
+    with what Logic did not say, and the last line says so too (exit 1)."""
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    stand_in_for_logic(monkeypatch, was_open=False)
+
+    def cannot(path):
+        raise session.ax.LogicError("Logic did not answer AppleScript in time")
+
+    monkeypatch.setattr(session, "document_state", cannot)
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 1
     lines = capsys.readouterr().out.splitlines()
-    assert lines[-1] == "RESULT: nothing was done (RuntimeError: boom)"
-    assert "Song" in lines[-2] and "open" in lines[-2]
+    assert "volumes as Logic shows them: Bass -10.0 dB" in lines
+    assert lines[-2:] == [NOT_SAID + " (LogicError: Logic did not answer AppleScript in time); the bundle is unchanged",
+                          "RESULT Song: read in Logic; %s" % NOT_SAID]
+
+
+@pytest.mark.parametrize("call, was_not_done", [
+    ("reopen", "the projects that were open before were not opened again"),
+    ("put_back", "Terminal was not put back in front")])
+def test_readings_are_kept_when_a_call_after_the_close_fails(monkeypatch, capsys, tmp_path, call, was_not_done):
+    (tmp_path / "Song.logicx").mkdir()
+    monkeypatch.setattr(cli, "read_project", lambda path: a_project())
+    stand_in_for_logic(monkeypatch, was_open=False)
+
+    def dies(*args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(session, call, dies)
+    assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert "volumes as Logic shows them: Bass -10.0 dB" in lines
+    assert "not done: %s (RuntimeError: boom)" % was_not_done in lines
+    assert lines[-1] == "RESULT Song: read in Logic; nothing is open; not done: %s" % was_not_done
 
 
 # ---- show --check-plugins: what this Mac lists, or that it cannot be said ----
