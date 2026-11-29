@@ -4,6 +4,7 @@ import datetime
 import json
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -73,8 +74,11 @@ def test_show_json_holds_everything():
 
 
 def test_status_lines():
-    lines = cli.render_status(session.Status(running=False))
-    assert lines == ["Logic: not running", "screen: unlocked", "RESULT Logic is not running"]
+    """Accessibility is read without Logic (AXIsProcessTrusted), so it is said whether or not
+    Logic runs; `status` exits 0 as before when Logic is not running."""
+    assert cli.render_status(session.Status(running=False, accessibility=True)) == [
+        "Logic: not running", "screen: unlocked", "accessibility: allowed", "RESULT Logic is not running"]
+    assert cli.render_status(session.Status(running=False))[2] == "accessibility: not allowed"
     lines = cli.render_status(session.Status(
         running=True, documents=[("/a/b.logicx", False), ("", True)], accessibility=True))
     assert lines == ["Logic: running", "open: /a/b.logicx — unchanged",
@@ -121,6 +125,68 @@ def test_look_refuses_before_touching_logic(real_project, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert out == ("RESULT %s: refused, nothing was opened (Logic has a window of its own on screen "
                    "(Logic Pro: Save?))\n" % real_project.stem)
+
+
+def nothing_of_the_system(monkeypatch, trusted):
+    """The calls into the system that `look` makes before the project is opened, replaced: the
+    screen is unlocked, Logic is not running, and this app is allowed accessibility or not. Nothing
+    is launched and nothing is asked: `connect` fails the test if it is called."""
+    monkeypatch.setattr(session.ax, "screen_locked", lambda: False)
+    monkeypatch.setattr(session.ax, "pid_of", lambda name: None)
+    monkeypatch.setattr(session.ax, "_is_trusted", lambda: trusted)
+    monkeypatch.setattr(session, "bundle_digest", lambda path: "same")
+    monkeypatch.setattr(session, "frontmost", lambda: "Terminal")
+    monkeypatch.setattr(session, "connect", lambda: (_ for _ in ()).throw(AssertionError("Logic was launched")))
+
+
+def test_look_refuses_before_launching_logic_when_accessibility_is_not_allowed(real_project, monkeypatch, capsys):
+    """Logic is not running and this app is not allowed accessibility: refused before the first
+    line, and Logic is not launched. `status()` and `refusals()` are the real ones."""
+    nothing_of_the_system(monkeypatch, trusted=False)
+    assert cli.main(["look", str(real_project)]) == 2
+    assert capsys.readouterr().out == ("RESULT %s: refused, nothing was opened (macOS does not let this app "
+                                       "use accessibility)\n" % real_project.stem)
+
+
+def test_status_when_logic_is_not_running_prints_accessibility_and_exits_zero(monkeypatch, capsys):
+    """So a missing permission is seen before anything launches Logic: `status` is the check."""
+    nothing_of_the_system(monkeypatch, trusted=False)
+    assert cli.main(["status"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "Logic: not running", "screen: unlocked", "accessibility: not allowed", "RESULT Logic is not running"]
+    nothing_of_the_system(monkeypatch, trusted=True)
+    assert cli.main(["status", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["accessibility"] is True
+
+
+DEAF = ("Logic is running but does not answer the accessibility API "
+        "(accessibility error -25204 on AXWindows)")
+
+
+def test_status_when_logic_does_not_answer_says_which_lines_were_not_read():
+    """The lines that could not be read say so, with the reason: "none" and "not allowed" were
+    printed there, and neither had been read. 4.1's RESULT line, exit 2."""
+    deaf = session.Status(running=True, error=DEAF, accessibility=True, question_not_read=DEAF)
+    assert cli.render_status(deaf) == ["Logic: running", "question on screen: not read (%s)" % DEAF,
+                                       "screen: unlocked", "accessibility: allowed",
+                                       "RESULT cannot tell what Logic has open: %s" % DEAF]
+    payload = cli._status_payload(deaf)
+    assert (payload["question"], payload["question_not_read"], payload["result"]) == (
+        None, DEAF, "cannot tell what Logic has open: %s" % DEAF)
+
+
+def test_a_status_whose_applescript_hangs_ends_in_its_own_result_line(monkeypatch, capsys):
+    """Logic runs and a hung AppleScript is a Logic that does not answer: 4.1's RESULT line, exit
+    2. It escaped as a LogicError, to main()'s last line of defence."""
+    monkeypatch.setattr(session.ax, "screen_locked", lambda: False)
+    monkeypatch.setattr(session.ax, "pid_of", lambda name: 4242)
+    monkeypatch.setattr(session.ax, "_is_trusted", lambda: True)
+    monkeypatch.setattr(session.ax, "Logic", lambda wait=0.0: SimpleNamespace(windows=lambda: []))
+    monkeypatch.setattr(session.ax, "apple", lambda script, seconds=None: (_ for _ in ()).throw(
+        session.ax.LogicError("Logic did not answer AppleScript in time")))
+    assert cli.main(["status"]) == 2
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "RESULT cannot tell what Logic has open: Logic did not answer AppleScript in time")
 
 
 def stand_in_for_logic(monkeypatch, was_open, missing=(), stopped=None, stranger=None, after=None, seen=None,
@@ -494,7 +560,7 @@ def test_the_first_line_says_so_when_logic_has_to_be_launched(monkeypatch, capsy
     (tmp_path / "Song.logicx").mkdir()
     monkeypatch.setattr(cli, "read_project", lambda path: a_project())
     stand_in_for_logic(monkeypatch, was_open=False)
-    monkeypatch.setattr(session, "status", lambda: session.Status(running=False))
+    monkeypatch.setattr(session, "status", lambda: session.Status(running=False, accessibility=True))
     assert cli.main(["look", str(tmp_path / "Song.logicx")]) == 0
     assert capsys.readouterr().out.splitlines()[0] == (
         "Logic: opening Song (Logic is not running: it is launched, and is taken over for a minute or two)")

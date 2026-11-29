@@ -41,6 +41,7 @@ class Status:
     screen_locked: bool = False
     accessibility: bool = False
     error: str | None = None            # Logic runs but does not answer
+    question_not_read: str | None = None    # why the question on screen could not be looked at
 
 
 def open_documents() -> tuple[list[tuple[str, bool]], str | None]:
@@ -146,18 +147,25 @@ def stranger(logic, names, wait: float = 2.0) -> str | None:
 
 
 def status() -> Status:
-    """Logic as it is. Logic is never launched for this, and nothing is opened."""
-    locked = ax.screen_locked()
+    """Logic as it is. Logic is never launched for this, and nothing is opened. Accessibility
+    (AXIsProcessTrusted) needs no Logic: it is read whether or not Logic runs, so that a Mac where
+    the app is not allowed is told so before anything launches Logic. When Logic runs but does not
+    answer, the lines say which was not read (`error`, `question_not_read`)."""
+    locked, trusted = ax.screen_locked(), bool(ax._is_trusted())
     if ax.pid_of("Logic Pro") is None:
-        return Status(running=False, screen_locked=locked)
-    documents, error = open_documents()
-    state = Status(running=True, documents=documents, error=error, screen_locked=locked)
+        return Status(running=False, screen_locked=locked, accessibility=trusted)
+    try:
+        documents, error = open_documents()
+    except ax.LogicError as e:                 # a hung AppleScript: Logic did not answer
+        documents, error = [], str(e)
+    state = Status(running=True, documents=documents, error=error, screen_locked=locked,
+                   accessibility=trusted)
     try:
         logic = ax.Logic()
     except ax.LogicError as e:
         state.error = state.error or str(e)
+        state.question_not_read = str(e)[:160]
         return state
-    state.accessibility = bool(ax._is_trusted())
     state.question = question(logic, document_names(documents))
     return state
 
@@ -206,7 +214,7 @@ def refusals(state: Status) -> list[str]:
         reasons.append("Logic is running but does not answer (%s)" % state.error)
     if state.screen_locked:
         reasons.append("the screen is locked")
-    if state.running and not state.accessibility:
+    if not state.accessibility:                # whether or not Logic runs: `look` would launch it
         reasons.append("macOS does not let this app use accessibility")
     if state.question:
         reasons.append("Logic has a window of its own on screen (%s)" % state.question[:160])

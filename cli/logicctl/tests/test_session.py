@@ -69,6 +69,63 @@ def test_refusals():
                        "Logic has a project never saved open with unsaved changes"]
     deaf = session.Status(running=True, accessibility=True, error="does not answer")
     assert session.refusals(deaf) == ["Logic is running but does not answer (does not answer)"]
+    # Accessibility is read without Logic (AXIsProcessTrusted): a look is refused before the first
+    # line, not failed after Logic was launched for a run that cannot work
+    assert session.refusals(session.Status(running=False)) == ["macOS does not let this app use accessibility"]
+    assert session.refusals(session.Status(running=False, accessibility=True)) == []
+
+
+# ---- status(): its own code, with the calls into the system replaced ----
+
+DEAF = ("Logic is running but does not answer the accessibility API "
+        "(accessibility error -25204 on AXWindows)")
+
+
+def stand_in_for_the_system(monkeypatch, running, trusted=True, apple=(0, "")):
+    """What status() asks of the system: the screen is unlocked, Logic runs (or not), this app is
+    allowed accessibility (or not), and the AppleScript that lists Logic's documents answers
+    `apple`: (exit code, output), or the exception it raises. Nothing is asked of Logic, of the
+    screen or of macOS."""
+    monkeypatch.setattr(session.ax, "screen_locked", lambda: False)
+    monkeypatch.setattr(session.ax, "pid_of", lambda name: 4242 if running else None)
+    monkeypatch.setattr(session.ax, "_is_trusted", lambda: trusted)
+
+    def answered(script, seconds=None):
+        if isinstance(apple, Exception):
+            raise apple
+        return apple[0], apple[1], ""
+
+    monkeypatch.setattr(session.ax, "apple", answered)
+
+
+def test_status_reads_accessibility_whether_or_not_logic_runs(monkeypatch):
+    stand_in_for_the_system(monkeypatch, running=False, trusted=True)
+    assert session.status() == session.Status(running=False, accessibility=True)
+    stand_in_for_the_system(monkeypatch, running=False, trusted=False)
+    assert session.status() == session.Status(running=False)
+
+
+def test_status_of_a_logic_that_does_not_answer_says_which_line_was_not_read(monkeypatch):
+    """Logic runs and does not answer the accessibility API: the question on screen was not read.
+    That is said with the reason, where "none" was printed as if it had been looked at."""
+    def deaf(wait=0.0):
+        raise session.ax.LogicError(DEAF)
+
+    monkeypatch.setattr(session.ax, "Logic", deaf)
+    stand_in_for_the_system(monkeypatch, running=True, apple=(0, "/x/Song.logicx\tfalse\n"))
+    state = session.status()
+    assert (state.error, state.question, state.question_not_read, state.accessibility) == (DEAF, None, DEAF, True)
+
+
+def test_a_hung_applescript_is_a_logic_that_does_not_answer_not_a_crash(monkeypatch):
+    """The AppleScript that lists the documents times out: status() ends in 4.1's RESULT line
+    ("cannot tell what Logic has open: <reason>"), not in main()'s last line of defence."""
+    monkeypatch.setattr(session.ax, "Logic", lambda wait=0.0: FakeLogic())
+    stand_in_for_the_system(monkeypatch, running=True,
+                            apple=session.ax.LogicError("Logic did not answer AppleScript in time"))
+    state = session.status()
+    assert (state.running, state.error, state.documents) == (
+        True, "Logic did not answer AppleScript in time", [])
 
 def test_the_module_hides_no_built_in():
     """A function called `open` was almost the name here, and it hid the built-in one: bundle_digest

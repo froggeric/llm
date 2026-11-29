@@ -52,17 +52,22 @@ def _emit(lines: list[str], payload: dict, as_json: bool, code: int) -> int:
 # ---- status ----
 
 def render_status(state: session.Status) -> list[str]:
+    accessibility = "accessibility: %s" % ("allowed" if state.accessibility else "not allowed")
     if not state.running:
         return ["Logic: not running",
                 "screen: %s" % ("locked" if state.screen_locked else "unlocked"),
+                accessibility,
                 "RESULT " + session.summary(state)]
     lines = ["Logic: running"]
     for path, changed in state.documents:
         lines.append("open: %s — %s" % (path or "a project never saved",
                                         "unsaved changes" if changed else "unchanged"))
-    lines.append("question on screen: %s" % (state.question or "none"))
+    if state.question_not_read:                # Logic's windows could not be looked at: not "none"
+        lines.append("question on screen: not read (%s)" % state.question_not_read)
+    else:
+        lines.append("question on screen: %s" % (state.question or "none"))
     lines.append("screen: %s" % ("locked" if state.screen_locked else "unlocked"))
-    lines.append("accessibility: %s" % ("allowed" if state.accessibility else "not allowed"))
+    lines.append(accessibility)
     lines.append("RESULT " + session.summary(state))
     return lines
 
@@ -70,8 +75,9 @@ def render_status(state: session.Status) -> list[str]:
 def _status_payload(state: session.Status) -> dict:
     return {"command": "status", "logicctl": __version__, "running": state.running,
             "documents": [{"path": path, "unsaved_changes": changed} for path, changed in state.documents],
-            "question": state.question, "screen_locked": state.screen_locked,
-            "accessibility": state.accessibility, "error": state.error, "result": session.summary(state)}
+            "question": state.question, "question_not_read": state.question_not_read,
+            "screen_locked": state.screen_locked, "accessibility": state.accessibility,
+            "error": state.error, "result": session.summary(state)}
 
 
 def cmd_status(args) -> int:
