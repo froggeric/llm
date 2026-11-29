@@ -182,9 +182,22 @@ def test_look_looks_at_the_windows_after_a_reading_that_failed_too(monkeypatch):
     monkeypatch.setattr(views, "READINGS", table)
     _looked, missing, stopped = views.look(Frames([BOUNCING]), "Song", [])
     assert taken == ["tempo"]
-    assert missing == ["the tempo not read (gave up waiting for the tempo)",
+    assert missing == ["the tempo not read (LogicError: gave up waiting for the tempo)",
                        "the locators not read (stopped: %s)" % AT_WINDOW]
     assert stopped == AT_WINDOW
+
+
+def test_a_reading_that_fails_with_any_exception_is_named_with_its_type_and_the_rest_is_read(monkeypatch):
+    """Whatever a reading fails with, it is one reading not made: named with its type and its
+    message, and the readings after it are still taken."""
+    table, taken = readings(("tempo", AttributeError("'NoneType' object has no attribute 'get'")),
+                            ("locators", "cycle off"), ("volumes", KeyError("volumes")))
+    monkeypatch.setattr(views, "READINGS", table)
+    looked, missing, stopped = views.look(FakeLogic(), "Song", [])
+    assert taken == ["tempo", "locators", "volumes"] and looked.kept_locators == "cycle off"
+    assert missing == ["the tempo not read (AttributeError: 'NoneType' object has no attribute 'get')",
+                       "the volumes not read (KeyError: 'volumes')"]
+    assert stopped is None
 
 
 def test_look_passes_over_a_window_the_tool_has_just_closed(monkeypatch):

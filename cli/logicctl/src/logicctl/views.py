@@ -194,8 +194,8 @@ def look(logic, name: str, labels: list[str],
         else:
             try:
                 keep(looked, take(logic, name, labels) if what == "volumes" else take(logic, name))
-            except (ax.LogicError, ax.AXError) as e:
-                missing.append("the %s not read (%s)" % (what, str(e)[:120]))
+            except Exception as e:             # noqa: BLE001 - named below, with its type: the others go on
+                missing.append("the %s not read (%s: %s)" % (what, type(e).__name__, str(e)[:120]))
         stopped = stopped_by(logic, name)
         if stopped:
             missing += ["the %s not read (stopped: %s)" % (other, stopped) for other in left]

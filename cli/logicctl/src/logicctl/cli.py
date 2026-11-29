@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -14,6 +14,23 @@ from .project import Project, bar_text, missing_plugins, pan_text, read_project
 EXIT_OK, EXIT_PARTLY, EXIT_NOTHING = 0, 1, 2
 NOT_A_PROJECT = "not a Logic project folder"
 UNREADABLE = "cannot be read"
+_touching = False            # a command has begun to touch Logic: something may be left open if it dies
+
+
+def _why(e) -> str:
+    """An exception as the lines name it: its type and its message."""
+    return "%s: %s" % (type(e).__name__, str(e)[:160])
+
+
+@contextlib.contextmanager
+def _touching_logic():
+    """Around the part of a command that touches Logic, for main()'s last line of defence."""
+    global _touching
+    _touching = True
+    try:
+        yield
+    finally:
+        _touching = False
 
 
 def _level(db) -> str:
@@ -215,13 +232,15 @@ def _bundle_note(unchanged: bool) -> str:
     return "; the bundle is unchanged" if unchanged else "; WARNING: files of the bundle changed"
 
 
-def _ending(was_open: bool, after: str, unchanged: bool) -> tuple[str, str]:
+def _ending(was_open: bool, after: str, unchanged: bool, close_failed: str | None = None) -> tuple[str, str]:
     """(the line that says what became of the project, what the RESULT line says is still open),
     from what Logic answers of the project once the run is over (`session.document_state`).
     "As it was" is said only of a project that was open before, is still open, and that Logic
-    does not count as changed."""
-    if not was_open and after in ("open", "changed"):
-        return MAY_BE_OPEN + _bundle_note(unchanged), MAY_BE_OPEN
+    does not count as changed. A project the tool opened is still open, or whose close failed:
+    it may still be open, and the person at the screen is told what to do."""
+    if not was_open and (close_failed or after in ("open", "changed")):
+        line = MAY_BE_OPEN + ("; the close failed (%s)" % close_failed if close_failed else "")
+        return line + _bundle_note(unchanged), MAY_BE_OPEN
     if was_open and after == "changed":
         return STILL_CHANGED, STILL_CHANGED
     if was_open and after == "open":
@@ -312,37 +331,67 @@ def cmd_look(args) -> int:
                      {"name": path.stem, "refused": reasons}, args.json, EXIT_NOTHING)
 
     name = path.stem
-    head = "Logic: opening %s (Logic is taken over for about half a minute)" % name
-    before = session.bundle_digest(path)
-    front = session.frontmost()
-    logic = session.connect()
-    was_open = session.open_state(path) == "open"
-    others = session.others_open(logic, path)
-    looked, missing, failure = views.Looked(), [], None
+    print(_look_head(name, launching=not state.running),          # S9: said before Logic is touched
+          file=sys.stderr if args.json else sys.stdout, flush=True)
+    with _touching_logic():
+        return _look(args, path, name, found)
+
+
+def _look_head(name: str, launching: bool) -> str:
+    """The first line of `look` (S9): the project, and how long Logic is taken over."""
+    if launching:
+        return ("Logic: opening %s (Logic is not running: it is launched, and is taken over for a minute or two)"
+                % name)
+    return "Logic: opening %s (Logic is taken over for about half a minute)" % name
+
+
+def _look(args, path: Path, name: str, found: Project) -> int:
+    """`look` in Logic: open, read, close. Whatever fails on the way is named in the lines, so
+    that the run ends with them and a code (main() is the last line of defence for the rest)."""
+    before = front = logic = None
+    was_open, opening, others, failure, close_failed = False, False, [], None, None
+    looked, missing = views.Looked(), []
     stopped = stopped_after = None
-    try:
-        name = session.open_project(logic, path)
-        looked, missing, stopped = views.look(logic, name, [track.name for track in found.tracks],
-                                              assistant=_has_assistant(found))
-    except (session.ax.LogicError, session.ax.AXError, OSError, subprocess.CalledProcessError) as e:
-        failure = "%s: %s" % (type(e).__name__, str(e)[:160])
-    finally:
+    try:                                                   # the calls made before the project is opened
+        before = session.bundle_digest(path)
+        front = session.frontmost()
+        logic = session.connect()
+        was_open = session.open_state(path) == "open"
+        others = session.others_open(logic, path)
+    except Exception as e:                                 # noqa: BLE001 - said in the RESULT line
+        failure = _why(e)
+    else:
         try:
-            if not was_open:
-                session.close_without_saving(logic, path)
+            opening = True
+            name = session.open_project(logic, path)
+            looked, missing, stopped = views.look(logic, name, [track.name for track in found.tracks],
+                                                  assistant=_has_assistant(found))
+        except Exception as e:                             # noqa: BLE001 - said in the RESULT line
+            failure = _why(e)
         finally:
-            stopped_after = views.stopped_by(logic, name)      # S3, once the project is closed
+            try:
+                if not was_open:
+                    session.close_without_saving(logic, path)
+            except Exception as e:                         # noqa: BLE001 - recorded, not raised: the lines print
+                close_failed = _why(e)
+            stopped_after = views.stopped_by(logic, name)  # S3, once the project is closed
             session.reopen(others)
             session.put_back(front)
     after = session.document_state(path)            # Logic is asked again what it has open
     still_open = after in ("open", "changed")
-    unchanged = session.bundle_digest(path) == before
+    try:
+        unchanged = before is None or session.bundle_digest(path) == before
+    except Exception:                               # noqa: BLE001 - the bundle cannot be compared: a warning
+        unchanged = before is None
     if failure:
-        if still_open:
-            where = "it is still open" if was_open else MAY_BE_OPEN
+        if still_open or close_failed:
+            # open was never called, or the project was open before: Logic's project, not the tool's
+            where = "it is still open" if was_open or not opening else MAY_BE_OPEN
         else:
             where = "closed without saving"
-        lines = [head, where + _bundle_note(unchanged)]
+        if close_failed:
+            where += "; the close failed (%s)" % close_failed
+        lines = [where + _bundle_note(unchanged)]
         if stopped_after:                                 # S3: the window is named, nothing was read or not
             lines.append("stopped: %s" % stopped_after)
         lines.append("RESULT %s: nothing was read (%s)%s" % (
@@ -350,13 +399,13 @@ def cmd_look(args) -> int:
         return _emit(lines,
                      {"name": name, "error": "nothing was read", "detail": failure, "stopped": stopped_after,
                       "still_open": still_open, "bundle_unchanged": unchanged}, args.json, EXIT_NOTHING)
-    ending = _ending(was_open, after, unchanged)
+    ending = _ending(was_open, after, unchanged, close_failed)
     lines = render_look(name, looked, missing, ending=ending, stopped=stopped, stopped_after=stopped_after,
                         note_pad=args.note_pad)
     code = (EXIT_NOTHING if _nothing_read(missing) else
             EXIT_PARTLY if missing or not unchanged or stopped or stopped_after
             or ending[1] != ("it is still open, as it was" if was_open else "nothing is open") else EXIT_OK)
-    return _emit([head] + lines,
+    return _emit(lines,
                  _look_payload(path, looked, missing, still_open, unchanged, stopped, stopped_after, ending[1]),
                  args.json, code)
 
@@ -394,6 +443,12 @@ def main(argv=None) -> int:
         return args.func(args)
     except KeyboardInterrupt:
         return 130
+    except Exception as e:                     # noqa: BLE001 - the last line of defence: a run ends with RESULT
+        print("RESULT: nothing was done (%s)" % _why(e))
+        if _touching:
+            print("Logic may still have %s open: look at Logic, and close it with \"Don't Save\" if it is."
+                  % getattr(args, "project", "its project"))
+        return EXIT_NOTHING
 
 
 if __name__ == "__main__":
