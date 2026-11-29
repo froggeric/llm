@@ -70,7 +70,8 @@ RESULT Song: 8 audio tracks, 2 tracks not handled, 2 warnings
 ### `logicctl look <project.logicx>`
 
 What Logic itself shows: it opens the project in Logic, reads, and closes it without saving. It
-takes Logic over for about half a minute.
+takes Logic over for about half a minute, or for a minute or two when Logic is not running (it
+launches Logic).
 
 ```
 Logic: opening Song (Logic is taken over for about half a minute)
@@ -85,6 +86,33 @@ RESULT Song: read in Logic; nothing is open
 ```
 
 `--note-pad` prints the note pad; `--json` prints one object.
+
+`mastering assistant: none in this project` when the project's file shows none on the Stereo Out:
+the menu is not opened, since it would switch it on.
+
+The line before `RESULT` says what became of the project, and says only what Logic said:
+
+- `closed without saving`: the tool opened the project, and Logic says it is closed. Said then,
+  and only then. A project open before the run and no longer: `it is no longer open: the tool
+  closed nothing`. A run that failed before the tool could open the project: `nothing was opened`.
+- `left open: it was open before`: the project was open before the run and stays open. Or
+  `it is still open, but Logic counts it as changed; nothing was saved`.
+- `it may still be open in Logic (close it with "Don't Save")`: the tool opened the project, and
+  Logic still lists it as open, or the close failed (`; the close failed (…)`).
+- `Logic does not say whether the project is still open`: Logic did not answer after the close.
+- When the line speaks of the bundle, it ends with `; the bundle is unchanged`,
+  `; WARNING: files of the bundle changed`, or `; the bundle was not compared`.
+
+`RESULT` says `read in Logic` only when a reading was made, and `nothing was read` when none was
+(exit 2). A line `stopped: a window the tool did not open is on screen (…)` says a window ended
+the readings: those not taken yet are `not read (stopped: …)`, and `RESULT` says `stopped, …`.
+`read in Logic, then stopped, …` says a window was there once the project was closed. The windows
+of the projects that were open before the run, and Logic's start screens, do not stop it; a
+window of a project that was not open before the run does, and is named.
+
+When `look` dies after its first line and before its own last line, the lines are
+`RESULT: nothing was done (…)` and `Logic may still have <project> open: look at Logic, and
+close it with "Don't Save" if it is.`
 
 ## What every command promises
 
@@ -106,9 +134,21 @@ RESULT Song: read in Logic; nothing is open
 | `refused, … (Logic has … open with unsaved changes)` | Save or close that project by hand, then rerun. |
 | `refused, … (the screen is locked)` | Unlock the Mac. |
 | `refused, … (macOS does not let this app use accessibility)` | Allow the app under System Settings › Privacy & Security › Accessibility. |
-| `cannot tell what Logic has open: …` | Logic runs but does not answer: macOS was not allowed to control it, or Logic is starting. |
+| `refused, nothing was opened (Logic does not say whether it has this project open…)` | Logic did not answer the question asked before the run; nothing was touched (exit 2). Same fix as `cannot tell what Logic has open`. |
+| `cannot tell what Logic has open: …`, `refused, … (Logic is running but does not answer …)` | Logic runs but does not answer: macOS was not allowed to control it, or Logic is starting. |
+| `not a Logic project folder` | Not a `.logicx` folder: check the path. |
 | `cannot be read (…)` | The folder is not a project this version of logicxkit reads (an older Logic's file, or a damaged one). |
-| `… not read (gave up waiting …)` in `look` | Logic's interface changed, or something is on screen. The other readings are still printed; exit 1. |
+| `RESULT: nothing was done (…)`, then `Logic may still have … open` | `look` died before its own last line (exit 2). Look at Logic; close the project with "Don't Save" if it is open. |
+| `RESULT …: nothing was read` | No reading was made: exit 2. The reason is in the lines: `not read (…)`, or `nothing was read (<why>)`. |
+| `… not read (gave up waiting …)` in `look` | Logic's interface changed, or something is on screen. The other readings are still printed; exit 1, or 2 when nothing was read. |
+| `… window has no close button: it was left open` | The window `look` opened for that reading (the Mastering Assistant's, the Mixer's) stays open: close it by hand. |
+| `stopped: a window the tool did not open is on screen (…)` | A window of a project that was not open before the run (those of the projects open before the run do not count). Nothing was pressed in it: close it, then rerun. |
+| `stopped: the windows could not be checked (…)` | Logic's windows could not be read: the readings stop as at a window above. Check with `logicctl status`, then rerun. |
+| `the Mixer is shown in the project's window, and was left there` | The Mixer opened inside the project's window: nothing was pressed, so it stays shown while the project is open. Exit 1. |
+| `it may still be open in Logic (close it with "Don't Save")` | The tool opened the project, and Logic still lists it as open, or the close failed. Close it with "Don't Save". |
+| `Logic does not say whether the project is still open` | Logic did not answer after the close. Look at Logic; close the project with "Don't Save" if it is open. Exit 1; 2 when nothing was read. |
+| `not done: …` | The projects that were open before were not opened again, or the app in front was not put back. Do it by hand; exit 1. |
+| `WARNING: files of the bundle changed` | A file of the project is not as it was before the run. Look at what changed; exit 1. |
 
 ## Testing
 
