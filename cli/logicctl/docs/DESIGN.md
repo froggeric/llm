@@ -107,7 +107,7 @@ Three commands. None of them writes a project.
 Asks Logic what it is doing. It never launches Logic.
 
 ```
-Logic: running (Logic Pro 13.0)
+Logic: running
 open: /Users/me/Music/Song.logicx — unsaved changes
 question on screen: none
 screen: unlocked
@@ -128,15 +128,15 @@ Reads the file. Logic is not needed.
 ```
 aquarium.logicx — Logic Pro 13.0 (7801), saved 2026-11-28 21:07, 48 kHz
 audio tracks (8):
-  Full track    Audio 1    -12.0 dB  pan C   muted   1 region, bars 1 to 57
-  Arpeggiator   Audio 2    -12.0 dB  pan C           1 region, bars 1 to 57   Channel EQ, ChromaGlow, Trackspacer (side chain: Synth Lead), Wider
+  Full track       Audio 1       -12.0 dB  pan C  muted  1 region, bar 1.27, 198.0 s
+  Arpeggiator      Audio 2       -12.0 dB  pan C  1 region, bar 1.27, 198.0 s   Channel EQ, ChromaGlow, Trackspacer (side chain: Synth Lead), Wider
 stereo out: 0.0 dB, Mastering Assistant
-not handled: 2 instrument tracks (Bass MIDI, Keys)
+not handled: 2 tracks (Bass MIDI, Keys)
 tempo: 120.0 bpm at bar 1, 14 tempo events; 4/4; key F minor
 markers: 5
-note pad: 20 lines, first "oktodrop mixing recipe"
-warnings: 1 audio file missing; 2 plug-ins this Mac does not list
-RESULT aquarium: 8 audio tracks, 2 tracks not handled, 3 warnings
+note pad: 20 lines, first 'oktodrop mixing recipe'
+warnings: 1 audio file missing (Bass.wav); 2 third-party plug-in slots, listed by code (--check-plugins names the ones this Mac does not list)
+RESULT aquarium: 8 audio tracks, 2 tracks not handled, 2 warnings
 ```
 
 What it reads, and where from:
@@ -149,9 +149,11 @@ What it reads, and where from:
   (more than one makes it a tempo map).
 - **Regions and markers**: each audio region's name, position, length and file; the markers.
 - **The note pad.**
-- **Warnings**: audio files the regions point to that are not there; plug-ins this Mac does not
-  list (with logicxkit's own caveat when the system's Audio Unit list is still incomplete); an
-  alternative saved by an earlier Logic.
+- A path or a window title that macOS hands back in another Unicode form (decomposed, for
+  accented and Greek letters) names the same project.
+- **Warnings**: audio files the regions point to that are not there; third-party plug-in slots,
+  listed by code (`--check-plugins` names the ones this Mac does not list, with a caveat when the
+  system's Audio Unit list could not be read); an alternative saved by an earlier Logic.
 
 Flags: `--regions` lists every audio region, `--markers` every marker, `--note-pad` prints the
 note pad. `--json` holds all of it whatever the flags.
@@ -164,9 +166,9 @@ In Logic, under the rules of section 3.
 Logic: opening aquarium (Logic is taken over for about half a minute)
 chords: 95 on the chord track, key F Minor
 tempo: 120.0 bpm at bar 1
-locators: cycle on, as long as the song
+locators: cycle on
 mastering assistant: on
-note pad: 20 lines, first "oktodrop mixing recipe"
+note pad: 20 lines, first 'oktodrop mixing recipe'
 volumes as Logic shows them: Full track -12.0 dB, Pink noise -12.0 dB, …
 closed without saving; the bundle is unchanged
 RESULT aquarium: read in Logic; nothing is open
@@ -174,10 +176,18 @@ RESULT aquarium: read in Logic; nothing is open
 
 - Flags: `--note-pad` prints the note pad. `--json` holds all of it.
 - Logic is launched when it is not running; the first line says so.
-- A project that was open before, without changes, stays open:
-  `RESULT aquarium: read in Logic; it is still open, as it was`.
-- Every file of the bundle is compared before and after: the line `the bundle is unchanged` is
-  printed only when they are the same.
+- A project that was open before, without changes, stays open: `left open: it was open before`,
+  then `RESULT aquarium: read in Logic; it is still open, as it was`.
+- Every file of the bundle is compared before and after: the line before `RESULT` ends with
+  `; the bundle is unchanged` only when they are the same.
+- The line before `RESULT` says what became of the project, and only what Logic said:
+  `closed without saving`, `left open: it was open before`, `it may still be open in Logic (close
+  it with "Don't Save")`, or `Logic does not say whether the project is still open`.
+- A reading Logic does not answer in time is `not read (…)` and the others are still printed: exit
+  1, and 2 when no reading was made (`RESULT …: nothing was read`).
+- A window the tool did not open stops the readings (`stopped: …`), except the windows of the
+  projects that were open before the run and Logic's start screens. A Mixer window of the project
+  that is open before is read where it is; otherwise the tool opens one and closes it.
 - It refuses (exit 2), with the reason in the `RESULT` line, when a question is on screen, when a
   project is open with unsaved changes, when the screen is locked, when macOS does not allow
   accessibility, or when the folder is not a project.
@@ -192,9 +202,11 @@ RESULT aquarium: read in Logic; nothing is open
 
 - **Offline, always run.** `pytest` reads a small project in `fixtures/`, and pieces of project
   data built in the test: the note pad record, the track listing, the text and JSON output of
-  `show`, the `RESULT` line and the exit codes. The fixture is saved from Logic the first time
-  Logic is free: an empty project with two audio tracks and a second of sine wave. Until it
-  exists, a test that needs a real project also takes one named by `LOGICTOOL_TEST_PROJECT`.
+  `show`, the `RESULT` line and the exit codes. The fixture, `fixtures/tiny.logicx`, is made by
+  hand in Logic once, since Logic 13 cannot make a project from a script: two audio tracks with
+  a second of sine wave each (the README's Testing section has the steps). A test that needs a
+  real project takes it, or else one named by `LOGICTOOL_TEST_PROJECT`; without either it is
+  skipped.
 - **In Logic, opt-in.** `LOGICTOOL_LIVE=1` runs `status` and `look` for real. They take Logic
   over, so they run only when the user says Logic is free.
 

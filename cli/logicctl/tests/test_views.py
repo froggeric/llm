@@ -64,6 +64,20 @@ def test_each_name_is_paired_with_the_volume_that_follows_it():
     assert views.mixer_volumes(FakeLogic(mixer), "Song") == {"Bass": -10.0, "Bass 2": 0.0}
 
 
+def test_a_read_out_is_found_whatever_logic_calls_it_and_a_send_is_no_volume():
+    """Recorded in Logic 13.0 on 2026-11-29: one and the same field of the Mixer is described
+    "volume" in aquarium and "volume fader level" in tests/fixtures/tiny.logicx."""
+    mixer = El("AXWindow", "", "tiny - Mixer: Tracks", None,
+               El("AXGroup", "", "", None,
+                 El("AXTextField", "name", "", "sine"),
+                 El("AXTextField", "volume fader level", "volume fader level, 0.0 dB")),
+               El("AXGroup", "", "", None,
+                 El("AXTextField", "name", "", "Bass"),
+                 El("AXTextField", "send", "send, Bus 1, -5.0 dB"),
+                 El("AXTextField", "volume", "volume, -6.0 dB")))
+    assert views.mixer_volumes(FakeLogic(mixer), "tiny") == {"sine": 0.0, "Bass": -6.0}
+
+
 def test_no_mixer_yet_is_none_and_an_empty_mixer_is_empty():
     assert views.mixer_volumes(FakeLogic(), "Song") is None
     assert views.mixer_volumes(FakeLogic(El("AXWindow", title="Song - Mixer: Tracks")), "Song") == {}

@@ -70,8 +70,9 @@ MCP server; a macOS launchd job keeps it running.
 
 ## 🎚️ logicctl — Logic Pro projects for your agent
 
-A command-line tool that lets a coding agent (or you, in a terminal) look at Logic Pro projects
-and change them safely. `logicctl status` says what Logic has open, `logicctl show <project>`
+A command-line tool that lets a coding agent (or you, in a terminal) look at Logic Pro projects.
+Today every command reads and saves nothing; changing a project is designed, not built yet.
+`logicctl status` says what Logic has open, `logicctl show <project>`
 reads a project from its file in under a second (tracks, faders, plug-ins, tempo, note pad,
 missing files), and `logicctl look <project>` opens it in Logic, reads what its interface shows,
 and closes it without saving. Nothing of yours is clicked or saved behind your back: a project
@@ -142,7 +143,7 @@ froggeric/llm
 ├── mcp/
 │   ├── localvision/   # vision MCP server (the flagship) — Go, 6 platforms
 │   └── searxng/       # local web-search MCP server
-├── claude/skills/     # Claude Code skills: prompt-enhancer, versioning, translation
+├── claude/skills/     # Claude Code skills: prompt-enhancer, versioning, translation, logic
 ├── prompts/coding/    # curated prompt templates
 ├── benchmark/vlm/     # open-weights VLM benchmark + reports
 └── cli/logicctl/      # Logic Pro project tooling: a Python CLI (look at a project today)

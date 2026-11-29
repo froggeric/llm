@@ -133,7 +133,9 @@ def mixer_volumes(logic, name: str) -> dict[str, float | None] | None:
     for field in _text_fields(window):
         if field.description == "name":
             last = field.get("AXValue")
-        elif field.description == "volume" and last:
+        elif (field.description or "").startswith("volume") and last:
+            # Logic 13.0 describes the read-out "volume" in one project and "volume fader level" in
+            # another (tests/fixtures/tiny.logicx). A send's level is described otherwise.
             match = re.search(r"(-?\d+(?:\.\d+)?) dB", field.title or "")
             volumes[last] = float(match.group(1)) if match else None
             last = None
