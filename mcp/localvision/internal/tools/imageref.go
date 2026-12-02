@@ -4,11 +4,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 // ErrUnsupportedImageSource is returned by ParseImageRef when the input
@@ -31,6 +33,46 @@ var ErrInvalidImageInput = errors.New("invalid image input")
 // (rare but possible if a caller reuses the same data: URI).
 var tempRegistry sync.Map // map[string]*sync.Once
 
+func stageWhitespacePath(abs string) (string, error) {
+	src, err := os.Open(abs)
+	if err != nil {
+		return "", fmt.Errorf("opening image %q: %w", abs, err)
+	}
+	defer src.Close()
+
+	dst, err := os.CreateTemp("", "lvm-image-*"+extFromPath(abs))
+	if err != nil {
+		return "", fmt.Errorf("creating temp image: %w", err)
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+		_ = os.Remove(dst.Name())
+		return "", fmt.Errorf("copying image to temp file: %w", err)
+	}
+	if err := dst.Close(); err != nil {
+		_ = os.Remove(dst.Name())
+		return "", fmt.Errorf("closing temp image: %w", err)
+	}
+	tempRegistry.Store(dst.Name(), &sync.Once{})
+	return dst.Name(), nil
+}
+
+func extFromPath(path string) string {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".png", ".jpg", ".gif", ".webp", ".bmp", ".tif":
+		return ext
+	case ".jpeg":
+		return ".jpg"
+	case ".tiff":
+		return ".tif"
+	case "":
+		return ".bin"
+	default:
+		return ext
+	}
+}
+
 // ParseImageRef converts a single user-supplied image argument into a
 // normalized ImageRef whose LocalPath is always an absolute filesystem path.
 //
@@ -38,9 +80,8 @@ var tempRegistry sync.Map // map[string]*sync.Once
 //
 //  1. **File path** (primary). May be relative or absolute; resolved to
 //     absolute via filepath.Abs so subprocess argv is unambiguous regardless
-//     of the llama-server working directory. The file is NOT checked for
-//     existence here — callers can surface a clearer "not found" error at
-//     use time.
+//     of the llama-server working directory. Paths containing Unicode
+//     whitespace are staged to a temporary file before inference.
 //
 //  2. **data:image/<mime>;base64,<payload>** (fallback). The base64 payload
 //     is decoded and written to a fresh temp file under os.TempDir(). The
@@ -104,6 +145,15 @@ func ParseImageRef(raw string) (ImageRef, error) {
 		abs, err := filepath.Abs(raw)
 		if err != nil {
 			return ImageRef{}, fmt.Errorf("resolving path %q: %w", raw, err)
+		}
+		for _, r := range abs {
+			if unicode.IsSpace(r) {
+				tempPath, err := stageWhitespacePath(abs)
+				if err != nil {
+					return ImageRef{}, err
+				}
+				return ImageRef{LocalPath: tempPath, Source: raw}, nil
+			}
 		}
 		return ImageRef{LocalPath: abs, Source: raw}, nil
 	}

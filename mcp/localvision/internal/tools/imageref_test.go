@@ -49,6 +49,24 @@ func TestParseImageRef_FilePath(t *testing.T) {
 	})
 }
 
+func TestParseImageRef_NarrowNoBreakSpacePath(t *testing.T) {
+	dir := t.TempDir()
+	const narrowNoBreakSpace = "\u202f"
+	originalPath := filepath.Join(dir, "Screenshot"+narrowNoBreakSpace+"image.png")
+	contents := []byte("image bytes")
+	require.NoError(t, os.WriteFile(originalPath, contents, 0o600))
+
+	ref, err := ParseImageRef(originalPath)
+	require.NoError(t, err)
+	require.NotEqual(t, originalPath, ref.LocalPath, "whitespace paths must be staged under a simple temp name")
+	t.Cleanup(func() { CleanupImageRef(ref) })
+
+	got, err := os.ReadFile(ref.LocalPath)
+	require.NoError(t, err)
+	assert.Equal(t, contents, got)
+	assert.FileExists(t, originalPath, "staging must preserve the user's source file")
+}
+
 // TestParseImageRef_DataURI exercises the fallback format. The base64
 // payload must be decoded and written to a temp file under os.TempDir();
 // the temp file must be registered for cleanup.
