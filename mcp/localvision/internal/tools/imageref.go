@@ -11,6 +11,63 @@ import (
 	"sync"
 )
 
+// writePathToTemp reads the file at the given absolute path and writes
+// its contents to a fresh temp file. Returns the temp file path, which is
+// registered for cleanup via tempRegistry. The original file is NOT removed.
+//
+// This is used for file paths that contain spaces or other characters that
+// llama-server cannot reliably handle in argv (e.g. "image name.png").
+func writePathToTemp(abs string) (string, error) {
+	dat, err := os.ReadFile(abs)
+	if err != nil {
+		return "", fmt.Errorf("reading file %q: %w", abs, err)
+	}
+
+	ext := extFromPath(abs)
+	f, err := os.CreateTemp("", "lvm-image-*"+ext)
+	if err != nil {
+		return "", fmt.Errorf("creating temp file: %w", err)
+	}
+	if _, err := f.Write(dat); err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return "", fmt.Errorf("writing temp file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(f.Name())
+		return "", fmt.Errorf("closing temp file: %w", err)
+	}
+	tempRegistry.Store(f.Name(), &sync.Once{})
+	return f.Name(), nil
+}
+
+// extFromPath maps a file path's extension to a file extension string.
+// Falls back to ".bin" if the extension cannot be determined.
+func extFromPath(path string) string {
+	ext := filepath.Ext(path)
+	if ext == "" {
+		return ".bin"
+	}
+	// Normalize common extensions to lowercase
+	ext = strings.ToLower(ext)
+	switch ext {
+	case ".png":
+		return ".png"
+	case ".jpg", ".jpeg":
+		return ".jpg"
+	case ".gif":
+		return ".gif"
+	case ".webp":
+		return ".webp"
+	case ".bmp":
+		return ".bmp"
+	case ".tif", ".tiff":
+		return ".tif"
+	default:
+		return ext
+	}
+}
+
 // ErrUnsupportedImageSource is returned by ParseImageRef when the input
 // is an http(s):// URL (rejected per F1.10) or otherwise unparseable.
 //
@@ -104,6 +161,15 @@ func ParseImageRef(raw string) (ImageRef, error) {
 		abs, err := filepath.Abs(raw)
 		if err != nil {
 			return ImageRef{}, fmt.Errorf("resolving path %q: %w", raw, err)
+		}
+		// If the path contains spaces, write to a temp file so llama-server
+		// can reliably handle it (it may not parse argv correctly with spaces).
+		if strings.ContainsAny(abs, " ") {
+			tempPath, err := writePathToTemp(abs)
+			if err != nil {
+				return ImageRef{}, err
+			}
+			return ImageRef{LocalPath: tempPath, Source: raw}, nil
 		}
 		return ImageRef{LocalPath: abs, Source: raw}, nil
 	}
